@@ -105,7 +105,7 @@ fun GameSurfaceView(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val renderer = remember(gameWorld) {
-        GlowRunRenderer(gameWorld, onFpsAndSnapshot)
+        GlowRunRenderer(context.applicationContext, gameWorld, onFpsAndSnapshot)
     }
     val glView = remember(context, gameWorld, renderer) {
         GlowRunGLSurfaceView(context, gameWorld, renderer)
