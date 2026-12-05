@@ -71,6 +71,10 @@ import com.example.game.model.AiSettings
 import com.example.game.model.ControlSettings
 import com.example.game.model.GameMode
 import com.example.game.model.HudSnapshot
+import com.example.game.input.RunnerInputMapper
+import com.example.game.input.RunnerVerticalAction
+import com.example.game.input.ScreenHorizontalDirection
+import com.example.game.input.ScreenVerticalDirection
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.CyberMagenta
 import com.example.ui.theme.DeepSpace
@@ -361,7 +365,12 @@ fun GameHudOverlay(
                         tag = "jump_button",
                         size = btnSize,
                         color = NeonCyan,
-                        onClick = onJump
+                        onClick = {
+                            when (RunnerInputMapper.verticalAction(ScreenVerticalDirection.UP)) {
+                                RunnerVerticalAction.JUMP -> onJump()
+                                RunnerVerticalAction.SLIDE -> onSlide()
+                            }
+                        }
                     ) {
                         Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Jump", tint = FrostWhite)
                     }
@@ -370,7 +379,7 @@ fun GameHudOverlay(
                             tag = "lane_left_button",
                             size = btnSize,
                             color = NeonCyan,
-                            onClick = { onMoveLane(-1) }
+                            onClick = { onMoveLane(RunnerInputMapper.laneDelta(ScreenHorizontalDirection.LEFT)) }
                         ) {
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Move Left", tint = FrostWhite)
                         }
@@ -378,7 +387,12 @@ fun GameHudOverlay(
                             tag = "slide_button",
                             size = btnSize,
                             color = ShieldAzure,
-                            onClick = onSlide
+                            onClick = {
+                            when (RunnerInputMapper.verticalAction(ScreenVerticalDirection.DOWN)) {
+                                RunnerVerticalAction.JUMP -> onJump()
+                                RunnerVerticalAction.SLIDE -> onSlide()
+                            }
+                        }
                         ) {
                             Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Slide", tint = FrostWhite)
                         }
@@ -386,7 +400,7 @@ fun GameHudOverlay(
                             tag = "lane_right_button",
                             size = btnSize,
                             color = NeonCyan,
-                            onClick = { onMoveLane(1) }
+                            onClick = { onMoveLane(RunnerInputMapper.laneDelta(ScreenHorizontalDirection.RIGHT)) }
                         ) {
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Move Right", tint = FrostWhite)
                         }
