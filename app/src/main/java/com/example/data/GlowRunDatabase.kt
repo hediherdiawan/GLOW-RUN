@@ -31,7 +31,7 @@ interface SaveDao {
 
 @Database(
     entities = [PlayerSaveEntity::class, GameSettingsEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class GlowRunDatabase : RoomDatabase() {

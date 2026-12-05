@@ -51,9 +51,8 @@ class CharacterMeshRenderer(
         val sColor = char.secondaryColor
         val eyeColor = char.eyeGlowColor
 
-        // Root character transform
-        Matrix.setIdentityM(mRoot, 0)
-        Matrix.translateM(mRoot, 0, world.playerX, world.playerY, world.playerZ)
+        // Root character transform aligned smoothly along 3D spline track surface
+        world.trackSpline.buildFrameMatrix(mRoot, world.playerZ, world.playerX, world.playerY, world.activeBranchIndex)
 
         // Dynamic body lean & flip
         val laneVelLean = ((GameWorld.LANES[world.targetLaneIndex] - world.playerX) * -12f).coerceIn(-28f, 28f)
@@ -269,97 +268,6 @@ class CharacterMeshRenderer(
             90f - pitch, yaw, 0f, c, 0.75f, 0.15f, c, 1.6f, isShadowPass)
     }
 
-    fun drawEnemy(e: EnemyEntity, shader: ShaderProgram, isShadowPass: Boolean) {
-        Matrix.setIdentityM(mRoot, 0)
-        Matrix.translateM(mRoot, 0, e.x, e.y, e.z)
-        val c = if (e.hitFlash > 0.1f) floatArrayOf(1f, 1f, 1f)
-        else if (e.freezeTimer > 0f) floatArrayOf(0.45f, 0.92f, 1f)
-        else e.type.color
-        val glow = if (e.isCharging) floatArrayOf(1f, 0.25f, 0.2f) else c
-        val glowStr = if (e.isCharging) 2.4f else 0.9f
-
-        when (e.type) {
-            EnemyType.SLIME_MONSTER -> {
-                val squash = 1f + sin(e.animPhase) * 0.14f
-                drawPart(shader, sphereMesh, 0f, 0.6f, 0f, 1.25f * squash, 1.15f / squash, 1.25f * squash,
-                    0f, 0f, 0f, c, 0.15f, 0.12f, glow, glowStr, isShadowPass)
-            }
-            EnemyType.DRONE -> {
-                drawPart(shader, sphereMesh, 0f, 0.3f, 0f, 0.9f, 0.55f, 0.9f, 0f, e.animPhase * 45f, 0f,
-                    c, 0.8f, 0.2f, glow, glowStr, isShadowPass)
-                drawPart(shader, torusMesh, 0f, 0.3f, 0f, 1.35f, 0.6f, 1.35f, 0f, e.animPhase * 90f, 0f,
-                    glow, 0.5f, 0.2f, glow, 1.5f, isShadowPass)
-            }
-            EnemyType.ARMORED_BOT -> {
-                drawPart(shader, boxMesh, 0f, 1.05f, 0f, 1.45f, 1.65f, 1.15f, 0f, 0f, 0f,
-                    c, 0.85f, 0.28f, glow, glowStr, isShadowPass)
-                drawPart(shader, sphereMesh, 0f, 1.35f, 0.58f, 0.42f, 0.42f, 0.25f, 0f, 0f, 0f,
-                    glow, 0.2f, 0.1f, glow, 2.2f, isShadowPass)
-            }
-            else -> {
-                drawPart(shader, boxMesh, 0f, 0.85f, 0f, 0.95f, 1.10f, 0.85f, 0f, sin(e.animPhase) * 8f, 0f,
-                    c, 0.72f, 0.32f, glow, glowStr * 0.7f, isShadowPass)
-                drawPart(shader, sphereMesh, 0f, 1.52f, 0.1f, 0.62f, 0.55f, 0.62f, 0f, 0f, 0f,
-                    c, 0.6f, 0.25f, glow, glowStr, isShadowPass)
-            }
-        }
-    }
-
-    fun drawBoss(boss: BossEntity, shader: ShaderProgram, isShadowPass: Boolean) {
-        if (!boss.active) return
-        Matrix.setIdentityM(mRoot, 0)
-        Matrix.translateM(mRoot, 0, boss.x, boss.y, boss.z)
-        val t = boss.animTime
-        val primary = if (boss.hitFlash > 0.1f) floatArrayOf(1f, 0.95f, 0.9f) else boss.type.primaryColor
-        val glow = boss.type.glowColor
-        val pulse = 1.4f + sin(t * 6f) * 0.4f
-
-        when (boss.type) {
-            BossType.GIANT_SLIME -> {
-                val sq = 1f + sin(t * 4f) * 0.12f
-                drawPart(shader, sphereMesh, 0f, 2.2f, 0f, 4.6f * sq, 4.2f / sq, 4.4f * sq, 0f, 0f, 0f,
-                    primary, 0.15f, 0.10f, glow, 0.8f, isShadowPass)
-                drawPart(shader, sphereMesh, 0f, 2.3f, 1.7f, 1.3f, 1.3f, 0.9f, 0f, 0f, 0f,
-                    glow, 0.2f, 0.1f, glow, pulse * 1.4f, isShadowPass)
-            }
-            BossType.MECHA_DRAGON -> {
-                drawPart(shader, boxMesh, 0f, 2.4f, 0f, 2.6f, 2.0f, 4.2f, sin(t * 3f) * 6f, 0f, 0f,
-                    primary, 0.85f, 0.22f, glow, 0.7f, isShadowPass)
-                // Articulated Mech Wings
-                val flap = sin(t * 5f) * 24f
-                for (side in floatArrayOf(-1f, 1f)) {
-                    drawPart(shader, boxMesh, side * 3.1f, 2.8f, -0.3f, 3.8f, 0.25f, 1.8f, 0f, 0f, side * flap,
-                        primary, 0.8f, 0.25f, glow, 1.1f, isShadowPass)
-                }
-                // Dragon Core
-                drawPart(shader, sphereMesh, 0f, 2.4f, 2.2f, 1.2f, 1.2f, 1.2f, 0f, 0f, 0f,
-                    glow, 0.3f, 0.1f, glow, pulse * 1.6f, isShadowPass)
-            }
-            BossType.COSMIC_GUARDIAN -> {
-                drawPart(shader, sphereMesh, 0f, 2.8f, 0f, 2.6f, 3.2f, 2.6f, 0f, t * 40f, 0f,
-                    primary, 0.85f, 0.15f, glow, 1.2f, isShadowPass)
-                drawPart(shader, torusMesh, 0f, 2.8f, 0f, 5.2f, 1.4f, 5.2f, 28f, t * 90f, 15f,
-                    glow, 0.6f, 0.15f, glow, pulse * 1.5f, isShadowPass)
-                drawPart(shader, torusMesh, 0f, 2.8f, 0f, 4.4f, 1.2f, 4.4f, -32f, -t * 110f, 0f,
-                    glow, 0.6f, 0.15f, glow, pulse * 1.3f, isShadowPass)
-            }
-            else -> { // TITAN_ROBOT, SHADOW_BEAST
-                drawPart(shader, boxMesh, 0f, 2.4f, 0f, 3.4f, 3.6f, 2.4f, 0f, sin(t * 2f) * 8f, 0f,
-                    primary, 0.88f, 0.26f, glow, 0.6f, isShadowPass)
-                drawPart(shader, sphereMesh, 0f, 4.4f, 0.2f, 1.8f, 1.6f, 1.6f, 0f, 0f, 0f,
-                    primary, 0.8f, 0.22f, glow, 0.8f, isShadowPass)
-                // Glowing Weak Point Core
-                drawPart(shader, sphereMesh, 0f, 2.5f, 1.25f, 1.15f, 1.15f, 0.7f, 0f, 0f, 0f,
-                    glow, 0.2f, 0.1f, glow, if (boss.weakPointExposed) pulse * 1.8f else 0.7f, isShadowPass)
-                // Giant Arms
-                for (side in floatArrayOf(-1f, 1f)) {
-                    drawPart(shader, cylinderMesh, side * 2.4f, 2.2f + sin(t * 4f + side) * 0.35f, 0.5f, 0.9f, 2.6f, 0.9f,
-                        -35f, 0f, 0f, primary, 0.85f, 0.25f, glow, 0.9f, isShadowPass)
-                }
-            }
-        }
-    }
-
     private fun drawPart(
         shader: ShaderProgram,
         mesh: Mesh,
@@ -390,6 +298,8 @@ class CharacterMeshRenderer(
             shader.setFloat("uEmissiveStrength", emissiveStrength)
             shader.setInt("uMaterialMode", 0)
             shader.setVec4("uColorTint", 1f, 1f, 1f, 1f)
+            shader.setInt("uHasAlbedoMap", 0)
+            shader.setInt("uHasNormalMap", 0)
         }
         mesh.draw()
     }

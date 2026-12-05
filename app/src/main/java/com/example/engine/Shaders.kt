@@ -131,6 +131,10 @@ uniform vec3 uSkyHorizon;
 uniform vec3 uSkyTop;
 
 uniform sampler2D uShadowMap;
+uniform sampler2D uAlbedoMap;
+uniform sampler2D uNormalMap;
+uniform int uHasAlbedoMap;
+uniform int uHasNormalMap;
 uniform int uShadowsEnabled;
 uniform int uReflectionsEnabled;
 uniform int uVolumetricEnabled;
@@ -209,35 +213,43 @@ void main() {
     vec3 B = cross(N, T);
     mat3 TBN = mat3(T, B, N);
 
-    // Procedural tangent-space micro-normal & surface detail
+    // Procedural tangent-space micro-normal & surface detail or GLB normal map
     vec2 detailUv = vWorldPos.xz * 0.45 + vUv * 2.0;
     float n0 = noise2d(detailUv * 3.0);
     float nx = noise2d(detailUv * 3.0 + vec2(0.08, 0.0)) - n0;
     float nz = noise2d(detailUv * 3.0 + vec2(0.0, 0.08)) - n0;
     vec3 tangentBump = normalize(vec3(-nx * 1.6, -nz * 1.6, 1.0));
-    if (uMaterialMode == 1 || uMaterialMode == 3) {
+    if (uHasNormalMap == 1) {
+        vec3 mapN = texture(uNormalMap, vUv).xyz * 2.0 - 1.0;
+        N = normalize(TBN * mapN);
+    } else if (uMaterialMode == 1 || uMaterialMode == 3) {
         N = normalize(TBN * tangentBump);
     }
 
     vec3 baseAlbedo = uAlbedo * vInstTint.rgb;
+    if (uHasAlbedoMap == 1) {
+        baseAlbedo *= texture(uAlbedoMap, vUv).rgb;
+    }
     float metallic = clamp(uMetallic, 0.0, 1.0);
     float roughness = clamp(uRoughness, 0.06, 0.96);
     vec3 emissive = uEmissive * uEmissiveStrength;
 
     if (uMaterialMode == 1) {
-        // 3D Track surface with luminous lane guides, chevron boost strips & metallic panels
+        // 3D Spline Track surface with luminous lane guides, chevron boost strips & metallic panels
+        float trackLocalX = (vUv.x - 0.5) * 11.2;
+        float trackLocalS = vUv.y * 120.0;
         float laneLine = 0.0;
         for (int i = -2; i <= 2; i++) {
             float lx = float(i) * 1.6;
-            float distLine = abs(vWorldPos.x - lx);
-            laneLine += smoothstep(0.055, 0.01, distLine) * 0.25;
+            float distLine = abs(trackLocalX - lx);
+            laneLine += smoothstep(0.06, 0.012, distLine) * 0.28;
         }
-        float outerRail = smoothstep(0.28, 0.02, abs(abs(vWorldPos.x) - 4.35));
-        float panelGrid = smoothstep(0.94, 0.99, sin(vWorldPos.z * 1.4)) * 0.35;
-        float chevron = smoothstep(0.75, 0.95, sin((vWorldPos.z + abs(vWorldPos.x) * 0.6) * 0.7 - uTime * 3.5));
+        float outerRail = smoothstep(0.28, 0.02, abs(abs(trackLocalX) - 4.35));
+        float panelGrid = smoothstep(0.92, 0.99, sin(trackLocalS * 1.4)) * 0.36;
+        float chevron = smoothstep(0.75, 0.96, sin((trackLocalS + abs(trackLocalX) * 0.6) * 0.7 - uTime * 3.8));
         baseAlbedo *= (0.86 + 0.24 * n0);
-        emissive += (uEmissive * (outerRail * 1.8 + laneLine * 0.55 + panelGrid * 0.4 + chevron * 0.14));
-        roughness = mix(roughness, 0.16, outerRail + laneLine * 0.5);
+        emissive += (uEmissive * (outerRail * 1.65 + laneLine * 0.62 + panelGrid * 0.42 + chevron * 0.16));
+        roughness = mix(roughness, 0.16, clamp(outerRail + laneLine * 0.5, 0.0, 1.0));
     } else if (uMaterialMode == 3) {
         // Contoured Terrain with strata bands & rock shading
         float strata = 0.8 + 0.3 * sin(vWorldPos.y * 1.7 + n0 * 2.5);

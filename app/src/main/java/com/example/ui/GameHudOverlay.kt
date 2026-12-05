@@ -37,6 +37,8 @@ import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -97,6 +99,8 @@ fun GameHudOverlay(
     isPaused: Boolean,
     logoTapCount: Int,
     secretPanelVisible: Boolean,
+    bgmEnabled: Boolean,
+    onToggleBgm: (Boolean) -> Unit,
     onMoveLane: (Int) -> Unit,
     onJump: () -> Unit,
     onSlide: () -> Unit,
@@ -226,6 +230,22 @@ fun GameHudOverlay(
                             color = CrimsonAlert,
                             trackColor = ObsidianPanel
                         )
+                        if (hud.bossIntroBanner.isNotEmpty()) {
+                            Text(
+                                text = hud.bossIntroBanner,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SolarGold,
+                                modifier = Modifier.padding(top = 3.dp)
+                            )
+                        } else if (hud.bossAttackWarning.isNotEmpty()) {
+                            Text(
+                                text = "! ${hud.bossAttackWarning} !",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CrimsonAlert,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 3.dp)
+                            )
+                        }
                     }
                 }
 
@@ -269,14 +289,58 @@ fun GameHudOverlay(
                     }
                 }
 
-                if (hud.activePowerLabel.isNotEmpty()) {
+                // Non-intrusive Combat / Track / Event Pills
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (hud.lockOnActive) {
+                        Text(
+                            text = if (hud.weakPointLock) "WEAK POINT LOCK" else "LOCK-ON",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hud.weakPointLock) SolarGold else NeonCyan,
+                            modifier = Modifier
+                                .background(DeepSpace.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                                .border(1.dp, if (hud.weakPointLock) SolarGold else NeonCyan.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (hud.lastCritTimer > 0f) {
+                        Text(
+                            text = "CRIT!",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = SolarGold,
+                            modifier = Modifier
+                                .background(CrimsonAlert.copy(alpha = 0.78f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (hud.activePowerLabel.isNotEmpty()) {
+                        Text(
+                            text = hud.activePowerLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SolarGold,
+                            modifier = Modifier
+                                .background(DeepSpace.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                if (hud.activeEventLabel.isNotEmpty() || hud.specialSectionLabel.isNotEmpty() || (hud.trackSectionLabel.isNotEmpty() && hud.trackSectionLabel != "Straight")) {
+                    val bannerText = when {
+                        hud.activeEventLabel.isNotEmpty() -> hud.activeEventLabel
+                        hud.specialSectionLabel.isNotEmpty() -> hud.specialSectionLabel
+                        else -> hud.trackSectionLabel.uppercase()
+                    }
                     Text(
-                        text = hud.activePowerLabel,
+                        text = bannerText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = SolarGold,
+                        color = if (hud.activeEventLabel.isNotEmpty()) PlasmaAmber else FrostWhite,
                         modifier = Modifier
-                            .background(DeepSpace.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                            .background(DeepSpace.copy(alpha = 0.68f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -332,6 +396,21 @@ fun GameHudOverlay(
                         Text("${hud.gemsRun}", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
                         Text("${hud.fps} FPS", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
                     }
+                }
+
+                IconButton(
+                    onClick = { onToggleBgm(!bgmEnabled) },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("hud_bgm_toggle")
+                        .background(DeepSpace.copy(alpha = 0.78f), CircleShape)
+                        .border(1.dp, if (bgmEnabled) NeonCyan.copy(alpha = 0.55f) else SlateMuted.copy(alpha = 0.4f), CircleShape)
+                ) {
+                    Icon(
+                        imageVector = if (bgmEnabled) Icons.Default.MusicNote else Icons.Default.MusicOff,
+                        contentDescription = if (bgmEnabled) "BGM On" else "BGM Off",
+                        tint = if (bgmEnabled) NeonCyan else SlateMuted
+                    )
                 }
 
                 IconButton(
@@ -610,6 +689,8 @@ fun GameHudOverlay(
                                 Text("MAIN HUB", fontSize = 11.sp)
                             }
                         }
+
+                        AiToggleRow("BGM Music", bgmEnabled) { onToggleBgm(it) }
                     }
 
                     // Right column: Secret AI AUTOPILOT panel (appears after 5 logo taps or if already unlocked in settings)

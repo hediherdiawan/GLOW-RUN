@@ -2,6 +2,7 @@ package com.example.game.ai
 
 import com.example.game.model.AiSettings
 import com.example.game.model.AiState
+import com.example.game.model.BossAttackKind
 import com.example.game.model.ItemType
 import com.example.game.model.WeaponType
 import com.example.game.world.BossEntity
@@ -10,11 +11,12 @@ import com.example.game.world.EnemyEntity
 import com.example.game.world.ObstacleEntity
 import com.example.game.world.ObstacleKind
 import com.example.game.world.ProjectileEntity
+import com.example.game.world.TrackSegmentKind
 import kotlin.math.abs
 
 data class AiDecision(
     val state: AiState = AiState.RUN,
-    val desiredLaneIndex: Int = 2, // 0..4 corresponding to -3.2, -1.6, 0, 1.6, 3.2
+    val desiredLaneIndex: Int = 2,
     val requestJump: Boolean = false,
     val requestSlide: Boolean = false,
     val requestDash: Boolean = false,
@@ -66,7 +68,8 @@ class AiAutopilotEngine {
         enemies: List<EnemyEntity>,
         projectiles: List<ProjectileEntity>,
         boss: BossEntity,
-        victoryReached: Boolean
+        victoryReached: Boolean,
+        upcomingSegment: TrackSegmentKind = TrackSegmentKind.STRAIGHT
     ): AiDecision {
         if (victoryReached) {
             currentState = AiState.VICTORY
@@ -82,8 +85,21 @@ class AiAutopilotEngine {
         laneRisk.fill(0f)
         laneBonus.fill(0f)
 
-        // 1. Predictive Collision Detection & Lane Threat Assessment (0.0s .. 1.75s lookahead)
-        val lookaheadDist = (forwardSpeed * 1.75f).coerceIn(22f, 52f)
+        // Spline awareness: on Triple Split Route, prefer Left Secret Route (lane 0) for rare loot/recovery
+        // or Right Elite Route (lane 4) when healthy for bonus XP/combo!
+        var splitRouteHint = false
+        if (upcomingSegment == TrackSegmentKind.SPLIT_ROUTE) {
+            splitRouteHint = true
+            if (needsRecovery) {
+                laneBonus[0] += 1.6f
+            } else {
+                laneBonus[0] += 0.9f
+                laneBonus[4] += 1.1f
+            }
+        }
+
+        // 1. Predictive Collision Detection across all 14 Obstacles + Parkour Shortcuts
+        val lookaheadDist = (forwardSpeed * 1.75f).coerceIn(22f, 54f)
         var immediateObstacleJump = false
         var immediateObstacleSlide = false
         var immediateObstacleDash = false
@@ -96,7 +112,6 @@ class AiAutopilotEngine {
             if (dz < -1.0f || dz > lookaheadDist) continue
 
             val tti = dz / forwardSpeed.coerceAtLeast(6f)
-            // Predict moving obstacle X at Time-To-Impact
             val predictedX = if (obs.vx != 0f) {
                 (obs.x + obs.vx * tti).coerceIn(-3.5f, 3.5f)
             } else {
@@ -111,22 +126,24 @@ class AiAutopilotEngine {
                     val urgency = (1f - (tti / 1.75f)).coerceIn(0.08f, 1f)
                     when (obs.kind) {
                         ObstacleKind.RAMP, ObstacleKind.WALL_RUN_PANEL, ObstacleKind.ZIPLINE_RAIL, ObstacleKind.GRAPPLE_ANCHOR -> {
-                            // Beneficial parkour paths / shortcuts!
                             laneBonus[li] += if (isCriticalHealth) 2.5f else 1.4f
                         }
-                        ObstacleKind.HIGH_BEAM -> {
-                            laneRisk[li] += 0.8f * urgency
-                            if (li == currentLane && tti < 0.55f && !isSliding) {
+                        ObstacleKind.MOVING_PLATFORM -> {
+                            laneBonus[li] += 0.9f
+                        }
+                        ObstacleKind.ENERGY_BARRIER, ObstacleKind.HYDRAULIC_HAMMER -> {
+                            laneRisk[li] += 0.85f * urgency
+                            if (li == currentLane && tti < 0.56f && !isSliding) {
                                 immediateObstacleSlide = true
                                 if (urgency > highestThreatWeight) {
                                     highestThreatWeight = urgency
-                                    imminentThreatText = "SLIDE BEAM"
+                                    imminentThreatText = "SLIDE HAZARD"
                                 }
                             }
                         }
-                        ObstacleKind.LOW_BARRIER, ObstacleKind.FLOOR_TRAP -> {
-                            laneRisk[li] += 1.25f * urgency
-                            if (li == currentLane && tti < 0.52f && isGrounded) {
+                        ObstacleKind.INDUSTRIAL_CONTAINER, ObstacleKind.COLLAPSING_BRIDGE, ObstacleKind.ROTATING_BLADES, ObstacleKind.ARMORED_WRECKAGE -> {
+                            laneRisk[li] += 1.35f * urgency
+                            if (li == currentLane && tti < 0.54f && isGrounded) {
                                 immediateObstacleJump = true
                                 if (urgency > highestThreatWeight) {
                                     highestThreatWeight = urgency
@@ -134,24 +151,20 @@ class AiAutopilotEngine {
                                 }
                             }
                         }
-                        ObstacleKind.LASER_GATE, ObstacleKind.MOVING_BLOCK, ObstacleKind.FALLING_ROCK -> {
-                            laneRisk[li] += 2.2f * urgency
-                            if (li == currentLane && tti < 0.58f) {
-                                if (urgency > highestThreatWeight) {
-                                    highestThreatWeight = urgency
-                                    imminentThreatText = "EVADE ${obs.kind.name}"
-                                }
+                        else -> {
+                            // MECHANICAL_GATE, ROBOTIC_CRUSHER, LASER_GATE, FALLING_STRUCTURE, MECHANICAL_PILLAR, FLOATING_CRYSTAL, ENERGY_RING, SECURITY_TURRET
+                            laneRisk[li] += 2.25f * urgency
+                            if (li == currentLane && tti < 0.58f && urgency > highestThreatWeight) {
+                                highestThreatWeight = urgency
+                                imminentThreatText = "EVADE ${obs.kind.name}"
                             }
-                        }
-                        ObstacleKind.MOVING_PLATFORM -> {
-                            laneBonus[li] += 0.9f
                         }
                     }
                 }
             }
         }
 
-        // 2. Enemy Projectiles & Enemy Bodies Predictive Avoidance
+        // 2. Enemy Projectiles & Enemy Bodies Avoidance
         for (p in projectiles) {
             if (!p.active || p.fromPlayer) continue
             val dz = p.z - playerZ
@@ -160,10 +173,10 @@ class AiAutopilotEngine {
             val tti = dz / relSpeed
             val predX = p.x + p.vx * tti
             for (li in 0 until 5) {
-                if (abs(LANES[li] - predX) < (p.radius + 0.78f)) {
+                if (abs(LANES[li] - predX) < (p.radius + 0.82f)) {
                     val u = (1f - tti / 1.4f).coerceIn(0.1f, 1f)
                     laneRisk[li] += 2.6f * u
-                    if (li == currentLane && tti < 0.42f && u > highestThreatWeight) {
+                    if (li == currentLane && tti < 0.44f && u > highestThreatWeight) {
                         highestThreatWeight = u
                         imminentThreatText = "DODGE SHOT"
                         if (dashCooldown <= 0f && playerY < 1.2f) immediateObstacleDash = true
@@ -173,7 +186,7 @@ class AiAutopilotEngine {
         }
 
         for (e in enemies) {
-            if (!e.active) continue
+            if (!e.active || e.isDying) continue
             val dz = e.z - playerZ
             if (dz < -0.5f || dz > lookaheadDist) continue
             val tti = dz / forwardSpeed.coerceAtLeast(6f)
@@ -185,26 +198,31 @@ class AiAutopilotEngine {
             }
         }
 
-        // 3. Boss Attack Pattern Avoidance
+        // 3. Boss Attack Pattern Avoidance (Titan Mecha + Divine Goddess + Classic Bosses)
         if (boss.active) {
-            val bossThreatX = boss.x
-            if (boss.activeAttack == 1) { // Sweeping laser beam
-                for (li in 0 until 5) {
-                    if (abs(LANES[li] - bossThreatX) < 1.9f) {
-                        laneRisk[li] += 3.2f
-                        if (li == currentLane && isGrounded) {
-                            immediateObstacleJump = true
-                            imminentThreatText = "BOSS LASER"
+            val k = boss.attackKind
+            if (k.jumpToDodge && isGrounded && boss.attackTimer < 1.0f) {
+                immediateObstacleJump = true
+                imminentThreatText = "JUMP ${k.label}"
+            }
+            when (k) {
+                BossAttackKind.MECHA_ENERGY_BEAM, BossAttackKind.GODDESS_CELESTIAL_BEAM -> {
+                    for (li in 0 until 5) {
+                        if (abs(LANES[li] - boss.x) < 2.0f) {
+                            laneRisk[li] += 3.4f
+                            imminentThreatText = k.label
                         }
                     }
                 }
-            } else if (boss.activeAttack == 2) { // Meteor barrage on targetLaneX
-                for (li in 0 until 5) {
-                    if (abs(LANES[li] - boss.targetLaneX) < 1.7f) {
-                        laneRisk[li] += 2.9f
-                        imminentThreatText = "BOSS BARRAGE"
+                BossAttackKind.GODDESS_HOLY_RAIN, BossAttackKind.MECHA_GUIDED_MISSILE, BossAttackKind.GODDESS_LIGHT_SPEAR -> {
+                    for (li in 0 until 5) {
+                        if (abs(LANES[li] - boss.targetLaneX) < 1.8f) {
+                            laneRisk[li] += 3.0f
+                            imminentThreatText = k.label
+                        }
                     }
                 }
+                else -> {}
             }
         }
 
@@ -217,20 +235,20 @@ class AiAutopilotEngine {
                 val li = nearestLaneIndex(c.x)
                 val distWeight = (1f - dz / lookaheadDist).coerceIn(0.15f, 1f)
                 val baseVal = when (c.type) {
-                    ItemType.HEALTH_POTION, ItemType.REGEN_CORE ->
-                        if (hpRatio < 0.40f) 4.8f else if (hpRatio < 0.78f) 2.2f else 0.5f
+                    ItemType.HEALTH_POTION, ItemType.REGEN_CORE, ItemType.DIVINE_RELIC ->
+                        if (hpRatio < 0.45f) 4.8f else if (hpRatio < 0.80f) 2.5f else 1.8f
                     ItemType.ARMOR_CRYSTAL ->
                         if (armorRatio < 0.35f) 3.4f else 1.2f
                     ItemType.ENERGY_SHIELD, ItemType.INVINCIBILITY ->
-                        if (isCriticalHealth) 4.0f else 2.0f
-                    ItemType.POWER_GLOVES, ItemType.MINI_DRONE, ItemType.UFO_TRANSFORM, ItemType.TIME_FREEZE -> 2.1f
+                        if (isCriticalHealth) 4.0f else 2.1f
+                    ItemType.MISSILE_PACK, ItemType.WEAPON_UPGRADE -> 2.4f
+                    ItemType.POWER_GLOVES, ItemType.MINI_DRONE, ItemType.UFO_TRANSFORM, ItemType.TIME_FREEZE, ItemType.MAGNET_CORE -> 2.1f
                     ItemType.JETPACK, ItemType.SPEED_SHOES -> if (isCriticalHealth) 2.4f else 1.5f
                     ItemType.RAINBOW_CORE -> 2.3f
                     ItemType.PURPLE_GEM -> 1.3f
                     ItemType.BLUE_CRYSTAL -> 0.95f
                     ItemType.GOLDEN_ORB -> 0.55f
                 }
-                // Risk-aware filtering: don't chase coins into high-risk lanes!
                 val riskPenalty = laneRisk[li] * (if (c.type.isRecovery) 0.55f else 1.35f)
                 val netUtility = baseVal * distWeight - riskPenalty
                 if (netUtility > 0f) {
@@ -239,7 +257,7 @@ class AiAutopilotEngine {
             }
         }
 
-        // 5. Choose Best Lane (Minimum Risk, Maximum Safe Utility, Slight Stickiness to avoid jitter)
+        // 5. Choose Best Lane
         decisionCooldown = (decisionCooldown - dt).coerceAtLeast(0f)
         var bestLane = currentLane
         var bestScore = Float.NEGATIVE_INFINITY
@@ -253,7 +271,6 @@ class AiAutopilotEngine {
             }
         }
 
-        // Avoid rapid jitter unless danger is real
         if (bestLane != lastChosenLane && laneRisk[lastChosenLane] < 0.45f && decisionCooldown > 0f) {
             bestLane = lastChosenLane
         } else {
@@ -261,7 +278,6 @@ class AiAutopilotEngine {
             decisionCooldown = 0.14f
         }
 
-        // If trapped in high-risk lane with no fast lane escape, trigger jump/dash!
         val currentRisk = laneRisk[currentLane]
         if (currentRisk > 1.35f && laneRisk[bestLane] > 1.0f) {
             if (isGrounded) immediateObstacleJump = true
@@ -269,24 +285,25 @@ class AiAutopilotEngine {
             else if (dashCooldown <= 0f) immediateObstacleDash = true
         }
 
-        // 6. Intelligent Target Prioritization & Weapon Selection
+        // 6. Intelligent Target Prioritization & Boss Weak-Point Lock-On
         var bestTargetX = 0f
         var bestTargetY = 1.2f
         var bestTargetZ = playerZ + 28f
         var bestTargetScore = -1f
         var hasTarget = false
+        var lockWeakPoint = false
         var desiredWeapon: WeaponType? = null
 
         if (settings.autoAimAndShoot && (!isCriticalHealth || boss.active)) {
             for (e in enemies) {
-                if (!e.active) continue
+                if (!e.active || e.isDying) continue
                 val dz = e.z - playerZ
-                if (dz < 1.5f || dz > 58f) continue
+                if (dz < 1.5f || dz > 62f) continue
                 val blockingPenalty = if (abs(e.x - LANES[bestLane]) < 1.2f) 1.5f else 0f
                 val attackingBonus = if (e.isCharging) 2.2f else 0f
                 val finishBonus = if (e.hp < e.maxHp * 0.35f) 1.3f else 0f
                 val dmgThreat = e.type.damage * 0.08f
-                val distFactor = (1f - dz / 60f).coerceIn(0.1f, 1f)
+                val distFactor = (1f - dz / 64f).coerceIn(0.1f, 1f)
                 val targetScore = (1.5f + blockingPenalty + attackingBonus + finishBonus + dmgThreat) * distFactor
                 if (targetScore > bestTargetScore) {
                     bestTargetScore = targetScore
@@ -299,10 +316,11 @@ class AiAutopilotEngine {
 
             if (boss.active && (!hasTarget || boss.weakPointExposed || bestTargetScore < 2.2f)) {
                 bestTargetX = boss.x
-                bestTargetY = boss.y + 2.2f
+                bestTargetY = if (boss.weakPointExposed) boss.y + 3.8f else boss.y + 2.6f
                 bestTargetZ = boss.z
                 hasTarget = true
-                desiredWeapon = if (boss.weakPointExposed) WeaponType.LASER_RIFLE else WeaponType.PHOTON_CANNON
+                lockWeakPoint = boss.weakPointExposed
+                desiredWeapon = if (boss.weakPointExposed) WeaponType.PHOTON_CANNON else WeaponType.MINI_ROCKET
             } else if (hasTarget) {
                 val dist = bestTargetZ - playerZ
                 desiredWeapon = when {
@@ -321,18 +339,19 @@ class AiAutopilotEngine {
                 enemies.count { it.active && it.z - playerZ in 4f..24f } >= 3
             )
 
-        // 8. Update Finite State Machine
+        // 8. Finite State Machine
         currentState = when {
             isCriticalHealth -> AiState.RECOVERY
             currentRisk > 0.85f || immediateObstacleJump || immediateObstacleSlide || immediateObstacleDash -> AiState.EVADE
+            lockWeakPoint -> AiState.LOCK_ON
             boss.active -> AiState.BOSS_FIGHT
+            splitRouteHint && (bestLane == 0 || bestLane == 4) -> AiState.SECRET_ROUTE
             hasTarget -> AiState.COMBAT
             laneBonus[bestLane] > 0.6f -> AiState.COLLECT
             needsRecovery -> AiState.RECOVERY
             else -> AiState.RUN
         }
 
-        // Manual override respects player steering while optionally assisting aim/dodge
         if (manualOverrideActive) {
             return AiDecision(
                 state = currentState,

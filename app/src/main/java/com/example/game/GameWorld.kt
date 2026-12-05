@@ -6,14 +6,18 @@ import com.example.game.model.AiSettings
 import com.example.game.model.AiState
 import com.example.game.model.AuraId
 import com.example.game.model.BackpackId
+import com.example.game.model.BossAttackKind
 import com.example.game.model.BossType
 import com.example.game.model.CharacterId
 import com.example.game.model.CostumeId
+import com.example.game.model.EnemyTier
 import com.example.game.model.EnemyType
 import com.example.game.model.GameMode
+import com.example.game.model.GameplayEvent
 import com.example.game.model.HudSnapshot
 import com.example.game.model.ItemType
 import com.example.game.model.PlayerAnimState
+import com.example.game.model.SpecialSection
 import com.example.game.model.TimeOfDay
 import com.example.game.model.WeaponType
 import com.example.game.model.WeatherType
@@ -27,10 +31,14 @@ import com.example.game.world.ParticleEntity
 import com.example.game.world.PointLightEntity
 import com.example.game.world.ProjectileEntity
 import com.example.game.world.SceneryProp
+import com.example.game.world.TrackSegmentKind
+import com.example.game.world.TrackSpline
 import java.util.Random
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 interface GameFeedbackListener {
     fun onFootstep()
@@ -45,6 +53,7 @@ interface GameFeedbackListener {
     fun onBossDefeat()
     fun onVictory()
     fun onInCombatChanged(inCombat: Boolean)
+    fun onWorldChanged(world: WorldId) {}
 }
 
 class GameWorld(private val feedback: GameFeedbackListener? = null) {
@@ -53,19 +62,23 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         const val TRACK_CHUNK_LEN = 24f
     }
 
+    val trackSpline = TrackSpline()
+    var activeBranchIndex = 1 // 0=Left Split, 1=Center, 2=Right Split
+
     // Pools
-    val obstacles = List(48) { ObstacleEntity() }
-    val collectibles = List(96) { CollectibleEntity() }
-    val enemies = List(24) { EnemyEntity() }
-    val projectiles = List(72) { ProjectileEntity() }
-    val particles = List(280) { ParticleEntity() }
+    val obstacles = List(56) { ObstacleEntity() }
+    val collectibles = List(110) { CollectibleEntity() }
+    val enemies = List(28) { EnemyEntity() }
+    val projectiles = List(84) { ProjectileEntity() }
+    val particles = List(320) { ParticleEntity() }
     val pointLights = List(16) { PointLightEntity() }
-    val sceneryProps = List(84) { SceneryProp() }
+    val sceneryProps = List(96) { SceneryProp() }
     val boss = BossEntity()
 
-    val trackChunkZs = FloatArray(7) { it * TRACK_CHUNK_LEN }
+    // Track anchor s-positions for scenery chunks
+    val trackChunkZs = FloatArray(8) { it * TRACK_CHUNK_LEN }
 
-    // Player physical state
+    // Player physical state (x=lane offset, y=height above spline, z=spline distance s)
     var playerX = 0f
     var playerY = 0f
     var playerZ = 0f
@@ -94,7 +107,8 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     var backpack = BackpackId.AERO_PACK
     var aura = AuraId.CYAN_PULSE
     var currentWeapon = WeaponType.PLASMA_BLASTER
-    var weaponLevels = List(8) { 1 }
+    var weaponLevels = List(WeaponType.entries.size) { 1 }
+    var tempWeaponBoost = 0
     var health = 100f
     var maxHealth = 100f
     var armor = 50f
@@ -106,6 +120,8 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     var xpRun = 0
     var combo = 0
     var comboTimer = 0f
+    var critCountRun = 0
+    var lastCritTimer = 0f
     var enemiesDefeatedRun = 0
     var bossesDefeatedRun = 0
     var bossRushStage = 0
@@ -121,12 +137,22 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     var ufoTimer = 0f
     var timeFreezeTimer = 0f
     var invincibilityTimer = 0f
+    var magnetTimer = 0f
     var slowMoTimer = 0f
     var hitFlash = 0f
     var lightningFlash = 0f
+    var cameraShake = 0f
+
+    // Combat lock-on, events & special sections
+    var lockOnActive = false
+    var weakPointLocked = false
+    var activeEvent = GameplayEvent.NONE
+    var eventTimer = 0f
+    var nextEventS = 95f
+    var specialSection = SpecialSection.STANDARD
 
     // World & Mode
-    var world = WorldId.FUTURE_CITY
+    var world = WorldId.NEON_CYBER_CITY
     var mode = GameMode.ENDLESS_RUN
     var timeOfDay = TimeOfDay.AUTO_CYCLE
     var weather = WeatherType.CLEAR
@@ -159,6 +185,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         isPaused = false
         isGameOver = false
         isVictory = false
+        trackSpline.reset()
         applyProgress(progress, timeChoice)
         clearAllPools()
         resetPlayerTransforms()
@@ -172,6 +199,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         isGameOver = false
         isVictory = false
         aiSettings = ai
+        trackSpline.reset()
         applyProgress(progress, timeChoice)
         clearAllPools()
         resetPlayerTransforms()
@@ -189,30 +217,38 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         xpRun = 0
         combo = 0
         comboTimer = 0f
+        critCountRun = 0
+        lastCritTimer = 0f
         enemiesDefeatedRun = 0
         bossesDefeatedRun = 0
         bossRushStage = 0
+        tempWeaponBoost = 0
         timeAttackRemaining = 90f
         skillCharge = 1f
         slowMoTimer = 0f
         hitFlash = 0f
         lightningFlash = 0f
+        cameraShake = 0f
         manualOverrideTimer = 0f
-        spawnAheadZ = 26f
+        activeEvent = GameplayEvent.NONE
+        eventTimer = 0f
+        nextEventS = 95f
+        specialSection = SpecialSection.STANDARD
+        spawnAheadZ = 28f
         nextBossZ = when (mode) {
-            GameMode.BOSS_RUSH -> 65f
-            GameMode.ADVENTURE -> 210f
-            GameMode.COMBAT_CHALLENGE -> 180f
+            GameMode.BOSS_RUSH -> 70f
+            GameMode.ADVENTURE -> 220f
+            GameMode.COMBAT_CHALLENGE -> 185f
             else -> 260f
         }
         forwardSpeed = when (mode) {
             GameMode.TIME_ATTACK -> 20f
-            GameMode.BOSS_RUSH -> 15f
+            GameMode.BOSS_RUSH -> 15.5f
             else -> 16.5f
         } * character.speedBonus
 
         populateInitialScenery()
-        while (spawnAheadZ < 130f) {
+        while (spawnAheadZ < 140f) {
             spawnChunkContent(spawnAheadZ)
             spawnAheadZ += 20f
         }
@@ -234,12 +270,14 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         health = maxHealth
         maxArmor = 45f + (progress.armorUpgradeLevel - 1) * 18f
         armor = maxArmor
+        feedback?.onWorldChanged(world)
     }
 
     private fun resetPlayerTransforms() {
         playerX = 0f
         playerY = 0f
         playerZ = 0f
+        activeBranchIndex = 1
         targetLaneIndex = 2
         velY = 0f
         isGrounded = true
@@ -259,6 +297,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         ufoTimer = 0f
         timeFreezeTimer = 0f
         invincibilityTimer = 0f
+        magnetTimer = 0f
         for (i in trackChunkZs.indices) {
             trackChunkZs[i] = (i - 1) * TRACK_CHUNK_LEN
         }
@@ -277,13 +316,12 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
 
     private fun populateInitialScenery() {
         var z = -12f
-        while (z < 150f) {
+        while (z < 160f) {
             spawnSceneryRow(z)
             z += 12f
         }
     }
 
-    // Manual input commands
     fun moveLane(delta: Int, fromManual: Boolean = true) {
         if (isPaused || isGameOver || isVictory || isHubPreview) return
         if (fromManual) triggerManualOverride()
@@ -294,21 +332,21 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         if (isPaused || isGameOver || isVictory || isHubPreview) return
         if (fromManual) triggerManualOverride()
         if (isGrounded || wallRunTimer > 0f) {
-            velY = 12.6f
+            velY = 12.8f
             isGrounded = false
             canDoubleJump = true
             slideTimer = 0f
             wallRunTimer = 0f
             animState = PlayerAnimState.JUMPING
             feedback?.onJump(false)
-            spawnBurst(playerX, playerY + 0.1f, playerZ, 8, auraColor(0), 2.5f)
+            spawnBurstTrack(playerZ, playerX, playerY + 0.1f, 8, auraColor(), 2.5f)
         } else if (canDoubleJump) {
-            velY = 11.4f
+            velY = 11.6f
             canDoubleJump = false
             slideTimer = 0f
             animState = PlayerAnimState.DOUBLE_JUMP
             feedback?.onJump(true)
-            spawnBurst(playerX, playerY, playerZ, 12, 0.2f, 0.95f, 1f, 3.8f)
+            spawnBurstTrack(playerZ, playerX, playerY, 12, 0.2f, 0.95f, 1f, 3.8f)
         }
     }
 
@@ -316,7 +354,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         if (isPaused || isGameOver || isVictory || isHubPreview) return
         if (fromManual) triggerManualOverride()
         if (!isGrounded && velY > -14f) {
-            velY = -16f // fast slam down into slide
+            velY = -16f
         }
         slideTimer = 0.72f
         animState = PlayerAnimState.SLIDING
@@ -328,11 +366,12 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         if (fromManual) triggerManualOverride()
         if (dashCooldown <= 0f) {
             dashTimer = 0.34f
-            dashCooldown = 1.6f
+            dashCooldown = 1.5f
             invulnTimer = maxOf(invulnTimer, 0.38f)
+            cameraShake = maxOf(cameraShake, 0.22f)
             animState = PlayerAnimState.DASH
             feedback?.onDash()
-            spawnBurst(playerX, playerY + 0.7f, playerZ, 16, 0f, 0.95f, 1f, 5.5f)
+            spawnBurstTrack(playerZ, playerX, playerY + 0.7f, 16, 0f, 0.95f, 1f, 5.5f)
         }
     }
 
@@ -348,17 +387,18 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         skillCharge = 0f
         shieldTimer = maxOf(shieldTimer, 5.5f)
         slowMoTimer = 0.75f
-        // Radial Nova Blast!
-        addPointLight(playerX, playerY + 1.5f, playerZ + 2f, 0.2f, 0.95f, 1f, 6.5f, 3.0f)
-        spawnBurst(playerX, playerY + 1f, playerZ, 44, 0.1f, 0.95f, 1f, 12f)
+        cameraShake = maxOf(cameraShake, 0.65f)
+        val wp = trackSpline.toWorldPos(playerZ, playerX, playerY + 1.5f, activeBranchIndex)
+        addPointLight(wp[0], wp[1], wp[2], 0.2f, 0.95f, 1f, 6.5f, 3.0f)
+        spawnBurstWorld(wp[0], wp[1], wp[2], 44, 0.1f, 0.95f, 1f, 12f)
         feedback?.onExplosion(playerX, playerZ, 1.0f)
         for (e in enemies) {
-            if (e.active && abs(e.z - playerZ) < 28f) {
-                damageEnemy(e, 110f)
+            if (e.active && !e.isDying && abs(e.z - playerZ) < 30f) {
+                damageEnemy(e, 120f, isCrit = true)
             }
         }
-        if (boss.active && abs(boss.z - playerZ) < 42f) {
-            damageBoss(160f)
+        if (boss.active && abs(boss.z - playerZ) < 44f) {
+            damageBoss(180f, isWeakHit = true)
         }
     }
 
@@ -389,10 +429,9 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             return
         }
 
-        // Slow-motion cinematic time scaling
         val timeScale = if (slowMoTimer > 0f) {
             slowMoTimer = (slowMoTimer - cappedDt).coerceAtLeast(0f)
-            0.34f
+            0.36f
         } else 1.0f
         val dt = cappedDt * timeScale
 
@@ -409,7 +448,13 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         invulnTimer = (invulnTimer - dt).coerceAtLeast(0f)
         hitFlash = (hitFlash - cappedDt * 2.4f).coerceAtLeast(0f)
         lightningFlash = (lightningFlash - cappedDt * 3.5f).coerceAtLeast(0f)
+        cameraShake = (cameraShake - cappedDt * 2.6f).coerceAtLeast(0f)
+        lastCritTimer = (lastCritTimer - cappedDt).coerceAtLeast(0f)
         manualOverrideTimer = (manualOverrideTimer - cappedDt).coerceAtLeast(0f)
+        if (eventTimer > 0f) {
+            eventTimer = (eventTimer - cappedDt).coerceAtLeast(0f)
+            if (eventTimer <= 0f) activeEvent = GameplayEvent.NONE
+        }
 
         shieldTimer = (shieldTimer - dt).coerceAtLeast(0f)
         jetpackTimer = (jetpackTimer - dt).coerceAtLeast(0f)
@@ -419,6 +464,8 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         droneTimer = (droneTimer - dt).coerceAtLeast(0f)
         ufoTimer = (ufoTimer - dt).coerceAtLeast(0f)
         timeFreezeTimer = (timeFreezeTimer - dt).coerceAtLeast(0f)
+        invincibilityTimer = (invincibilityTimer - dt).coerceAtLeast(0f)
+        magnetTimer = (magnetTimer - dt).coerceAtLeast(0f)
 
         if (comboTimer > 0f) {
             comboTimer -= dt
@@ -443,19 +490,33 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             }
         }
 
-        // Dynamic World Transitions in Endless Run
+        // Dynamic World Transitions across all 10 Stages in Endless Run
         if (mode == GameMode.ENDLESS_RUN) {
             val worldIdx = ((playerZ / 360f).toInt()) % WorldId.entries.size
             val nextWorld = WorldId.entries[worldIdx]
             if (nextWorld != world) {
                 world = nextWorld
                 weather = nextWorld.defaultWeather
+                feedback?.onWorldChanged(nextWorld)
             }
         }
 
-        // Storm lightning
         if (weather == WeatherType.STORM && rng.nextFloat() < 0.008f) {
             lightningFlash = 1.0f
+        }
+
+        val curSample = trackSpline.sample(playerZ, activeBranchIndex)
+        val aheadSample = trackSpline.sample(playerZ + 18f, activeBranchIndex)
+        trackSpline.bossArenaFlatten = boss.active
+
+        // Update Special Section indicator
+        specialSection = when {
+            boss.active -> SpecialSection.BOSS_PURSUIT
+            activeEvent == GameplayEvent.TRACK_COLLAPSE -> SpecialSection.FALLING_TRACK_ESCAPE
+            ufoTimer > 0f || jetpackTimer > 0f -> SpecialSection.AERIAL_COMBAT
+            speedShoesTimer > 0f -> SpecialSection.HIGH_SPEED_CHASE
+            enemies.count { it.active && !it.isDying && it.z - playerZ in 2f..45f } >= 3 -> SpecialSection.COMBAT_ARENA
+            else -> SpecialSection.STANDARD
         }
 
         // 1. Evaluate AI Autopilot
@@ -487,7 +548,8 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                 enemies = enemies,
                 projectiles = projectiles,
                 boss = boss,
-                victoryReached = isVictory
+                victoryReached = isVictory,
+                upcomingSegment = aheadSample.kind
             )
             aiDecisionState = dec.state
             aiThreatText = dec.threatDescription
@@ -511,34 +573,44 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                 val dx = dec.aimTargetX - playerX
                 val dy = dec.aimTargetY - (playerY + 1.0f)
                 val dz = (dec.aimTargetZ - playerZ).coerceAtLeast(2f)
-                aimYaw = kotlin.math.atan2(dx, dz)
-                aimPitch = kotlin.math.atan2(dy, dz)
+                aimYaw = atan2(dx, dz)
+                aimPitch = atan2(dy, dz)
             }
         }
+
+        // Auto Lock-On & Weak Point Targeting
+        lockOnActive = false
+        weakPointLocked = false
         if (!hasAiAim) {
-            // Auto-orient aim toward closest forward enemy if nearby
             var nearEnemy: EnemyEntity? = null
-            var bestDz = 44f
+            var bestDz = 48f
             for (e in enemies) {
-                if (e.active && e.z > playerZ && e.z - playerZ < bestDz) {
+                if (e.active && !e.isDying && e.z > playerZ && e.z - playerZ < bestDz) {
                     bestDz = e.z - playerZ
                     nearEnemy = e
                 }
             }
             if (nearEnemy != null) {
-                aimYaw = kotlin.math.atan2(nearEnemy.x - playerX, bestDz)
-                aimPitch = kotlin.math.atan2(nearEnemy.y + 0.8f - (playerY + 1.0f), bestDz)
+                lockOnActive = true
+                aimYaw = atan2(nearEnemy.x - playerX, bestDz)
+                aimPitch = atan2(nearEnemy.y + 0.9f - (playerY + 1.0f), bestDz)
             } else if (boss.active) {
+                lockOnActive = true
+                weakPointLocked = boss.weakPointExposed
                 val bdz = (boss.z - playerZ).coerceAtLeast(4f)
-                aimYaw = kotlin.math.atan2(boss.x - playerX, bdz)
-                aimPitch = kotlin.math.atan2(boss.y + 2.0f - (playerY + 1.0f), bdz)
+                val weakY = if (boss.type == BossType.DIVINE_GODDESS) 4.6f else 3.7f
+                aimYaw = atan2(boss.x - playerX, bdz)
+                aimPitch = atan2(boss.y + weakY - (playerY + 1.0f), bdz)
             } else {
                 aimYaw *= 0.85f
                 aimPitch *= 0.85f
             }
+        } else {
+            lockOnActive = true
+            weakPointLocked = boss.active && boss.weakPointExposed
         }
 
-        // 2. Forward & Lateral Movement
+        // 2. Forward & Lateral Movement along 3D Spline + Split Route Branch Selection
         val distBoost = (playerZ / 1600f).coerceAtMost(0.45f)
         val baseSpeed = (16.5f * character.speedBonus) * (1f + distBoost)
         val mult = (if (speedShoesTimer > 0f) 1.35f else 1f) *
@@ -548,12 +620,20 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         playerZ += forwardSpeed * dt
         score += (forwardSpeed * dt * (1f + combo * 0.1f)).toLong()
 
-        val targetX = LANES[targetLaneIndex]
+        activeBranchIndex = if (curSample.splitOffset > 0.35f) {
+            when (targetLaneIndex) {
+                0 -> 0 // Left Secret Branch
+                4 -> 2 // Right Elite Branch
+                else -> 1 // Center Branch
+            }
+        } else {
+            1
+        }
+        val targetX = if (activeBranchIndex != 1) 0f else LANES[targetLaneIndex]
         playerX += (targetX - playerX) * (14f * dt).coerceAtMost(1f)
 
         // 3. Vertical & Parkour Physics
         var floorY = 0f
-        // Check elevated platforms
         for (obs in obstacles) {
             if (!obs.active) continue
             if (obs.kind == ObstacleKind.MOVING_PLATFORM &&
@@ -570,12 +650,12 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             playerY += (cruiseY - playerY) * (6f * dt).coerceAtMost(1f)
             velY = 0f
             isGrounded = false
-            spawnBurst(playerX, playerY + 0.1f, playerZ - 0.3f, 1, 1f, 0.55f, 0.12f, 1.8f)
+            spawnBurstTrack(playerZ - 0.3f, playerX, playerY + 0.1f, 1, 1f, 0.55f, 0.12f, 1.8f)
         } else if (ziplineTimer > 0f) {
             playerY += (3.8f - playerY) * (10f * dt).coerceAtMost(1f)
             velY = 0f
             isGrounded = false
-            spawnBurst(playerX, playerY + 1.5f, playerZ, 1, 0f, 0.95f, 1f, 1.6f)
+            spawnBurstTrack(playerZ, playerX, playerY + 1.5f, 1, 0f, 0.95f, 1f, 1.6f)
         } else if (grappleTimer > 0f) {
             velY = 4.2f
             playerY += velY * dt
@@ -597,7 +677,6 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             }
         }
 
-        // Footsteps audio
         if (isGrounded && slideTimer <= 0f) {
             footstepTimer -= dt * (forwardSpeed / 16f)
             if (footstepTimer <= 0f) {
@@ -613,22 +692,17 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         if (droneTimer > 0f) {
             droneShootTimer -= dt
             if (droneShootTimer <= 0f) {
-                droneShootTimer = 0.32f
+                droneShootTimer = 0.30f
                 fireProjectile(
                     fromPlayer = true,
-                    x = playerX + 1.1f,
-                    y = playerY + 1.9f,
-                    z = playerZ + 0.5f,
-                    vx = sin(aimYaw) * 72f,
-                    vy = sin(aimPitch) * 72f,
-                    vz = forwardSpeed + 72f,
-                    damage = 18f,
-                    weapon = WeaponType.DUAL_PISTOLS
+                    x = playerX + 1.1f, y = playerY + 1.9f, z = playerZ + 0.5f,
+                    vx = sin(aimYaw) * 72f, vy = sin(aimPitch) * 72f, vz = forwardSpeed + 72f,
+                    damage = 20f, weapon = WeaponType.DUAL_PISTOLS
                 )
             }
         }
 
-        // 5. Scroll Track Chunks & Spawn Procedural Content
+        // 5. Scroll Track Chunks, Random Events & Boss Spawns
         for (i in trackChunkZs.indices) {
             if (trackChunkZs[i] < playerZ - TRACK_CHUNK_LEN * 1.5f) {
                 val maxZ = trackChunkZs.max()
@@ -637,17 +711,22 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             }
         }
 
-        while (spawnAheadZ < playerZ + 125f) {
+        if (!boss.active && playerZ >= nextEventS) {
+            triggerRandomGameplayEvent()
+            nextEventS = playerZ + 75f + rng.nextFloat() * 45f
+        }
+
+        while (spawnAheadZ < playerZ + 135f) {
             if (!boss.active && playerZ >= nextBossZ) {
                 spawnBoss()
-                nextBossZ += if (mode == GameMode.BOSS_RUSH) 160f else 320f
+                nextBossZ += if (mode == GameMode.BOSS_RUSH) 160f else 330f
             } else {
                 spawnChunkContent(spawnAheadZ)
             }
             spawnAheadZ += 18f
         }
 
-        // 6. Update Obstacles, Collectibles, Enemies, Boss, Projectiles, Particles
+        // 6. Update Entities
         updateObstacles(dt)
         updateCollectibles(dt)
         updateEnemies(dt)
@@ -657,7 +736,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         updateParticles(dt)
         updatePointLights(cappedDt)
 
-        val inCombat = boss.active || enemies.any { it.active && it.z - playerZ in 0f..55f }
+        val inCombat = boss.active || enemies.any { it.active && !it.isDying && it.z - playerZ in 0f..55f }
         if (inCombat != lastCombatFlag) {
             lastCombatFlag = inCombat
             feedback?.onInCombatChanged(inCombat)
@@ -678,10 +757,65 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         }
     }
 
+    private fun triggerRandomGameplayEvent() {
+        val pool = GameplayEvent.entries.filter { it != GameplayEvent.NONE }
+        val ev = pool[rng.nextInt(pool.size)]
+        activeEvent = ev
+        eventTimer = 5.0f
+        when (ev) {
+            GameplayEvent.DRONE_SWARM -> {
+                for (li in 0..4 step 2) spawnEnemy(EnemyType.COMBAT_DRONE, LANES[li], playerZ + 44f + li * 4f)
+            }
+            GameplayEvent.AMBUSH -> {
+                spawnEnemy(EnemyType.ROBOTIC_WOLF, LANES[1], playerZ + 36f)
+                spawnEnemy(EnemyType.ROBOTIC_WOLF, LANES[3], playerZ + 38f)
+            }
+            GameplayEvent.FALLING_DEBRIS -> {
+                for (k in 0..2) {
+                    spawnObstacle(ObstacleKind.FALLING_STRUCTURE, LANES[rng.nextInt(5)], 9f, playerZ + 30f + k * 7f)
+                }
+            }
+            GameplayEvent.TRACK_COLLAPSE -> {
+                for (k in 0..2) {
+                    spawnObstacle(ObstacleKind.COLLAPSING_BRIDGE, LANES[(k * 2) % 5], 0f, playerZ + 28f + k * 6f)
+                }
+            }
+            GameplayEvent.ENEMY_CONVOY -> {
+                spawnEnemy(EnemyType.HEAVY_MECHA_SOLDIER, LANES[2], playerZ + 48f)
+                spawnEnemy(EnemyType.ARMORED_SOLDIER, LANES[1], playerZ + 52f)
+                spawnEnemy(EnemyType.ARMORED_SOLDIER, LANES[3], playerZ + 52f)
+            }
+            GameplayEvent.GIANT_ROBOT -> {
+                spawnEnemy(EnemyType.GIANT_MECH_GUARDIAN, LANES[2], playerZ + 52f)
+            }
+            GameplayEvent.ENERGY_STORM -> {
+                lightningFlash = 0.9f
+                spawnObstacle(ObstacleKind.ENERGY_RING, LANES[rng.nextInt(5)], 0f, playerZ + 38f)
+            }
+            GameplayEvent.BONUS_ZONE -> {
+                for (k in 0..4) spawnCollectible(ItemType.BLUE_CRYSTAL, LANES[k], 0.9f, playerZ + 26f + k * 3f)
+            }
+            GameplayEvent.SECRET_ROUTE -> {
+                spawnObstacle(ObstacleKind.RAMP, LANES[0], 0f, playerZ + 30f)
+                spawnCollectible(ItemType.DIVINE_RELIC, LANES[0], 3.0f, playerZ + 38f)
+            }
+            GameplayEvent.MINI_BOSS -> {
+                spawnEnemy(
+                    if (world.bossType == BossType.DIVINE_GODDESS) EnemyType.WINGED_GUARDIAN else EnemyType.MECHA_KNIGHT,
+                    LANES[2], playerZ + 48f
+                )
+            }
+            GameplayEvent.NONE -> {}
+        }
+    }
+
     private fun tryShoot() {
         if (fireCooldown > 0f) return
-        val lvl = weaponLevels.getOrElse(currentWeapon.ordinal) { 1 }
-        val dmgMult = (1f + (lvl - 1) * 0.16f) * (if (powerGlovesTimer > 0f) 1.55f else 1f)
+        val lvl = weaponLevels.getOrElse(currentWeapon.ordinal) { 1 } + tempWeaponBoost
+        val isCrit = rng.nextFloat() < 0.20f || weakPointLocked
+        val dmgMult = (1f + (lvl - 1) * 0.16f) *
+            (if (powerGlovesTimer > 0f) 2.0f else 1f) *
+            (if (isCrit) 1.65f else 1f)
         val dmg = currentWeapon.baseDamage * dmgMult
         fireCooldown = currentWeapon.fireInterval
         recoilTimer = 0.16f
@@ -691,15 +825,16 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         val vy = sin(aimPitch) * currentWeapon.projectileSpeed
 
         if (currentWeapon.isDual) {
-            fireProjectile(true, playerX - 0.42f, playerY + 1.0f, playerZ + 0.9f, vx, vy, speed, dmg, currentWeapon)
-            fireProjectile(true, playerX + 0.42f, playerY + 1.0f, playerZ + 0.9f, vx, vy, speed, dmg, currentWeapon)
+            fireProjectile(true, playerX - 0.42f, playerY + 1.0f, playerZ + 0.9f, vx, vy, speed, dmg, currentWeapon, isCrit)
+            fireProjectile(true, playerX + 0.42f, playerY + 1.0f, playerZ + 0.9f, vx, vy, speed, dmg, currentWeapon, isCrit)
         } else {
-            fireProjectile(true, playerX + 0.38f, playerY + 1.02f, playerZ + 1.0f, vx, vy, speed, dmg, currentWeapon)
+            fireProjectile(true, playerX + 0.38f, playerY + 1.02f, playerZ + 1.0f, vx, vy, speed, dmg, currentWeapon, isCrit)
         }
 
         val c = currentWeapon.color
-        addPointLight(playerX + 0.4f, playerY + 1.1f, playerZ + 1.2f, c[0], c[1], c[2], 3.8f, 9f)
-        spawnBurst(playerX + 0.38f, playerY + 1.02f, playerZ + 1.25f, 6, c[0], c[1], c[2], 3.5f)
+        val wp = trackSpline.toWorldPos(playerZ + 1.2f, playerX + 0.38f, playerY + 1.05f, activeBranchIndex)
+        addPointLight(wp[0], wp[1], wp[2], c[0], c[1], c[2], 3.8f, 9f)
+        spawnBurstWorld(wp[0], wp[1], wp[2], 6, c[0], c[1], c[2], 3.5f)
         feedback?.onShoot(currentWeapon)
     }
 
@@ -708,7 +843,8 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         x: Float, y: Float, z: Float,
         vx: Float, vy: Float, vz: Float,
         damage: Float,
-        weapon: WeaponType?
+        weapon: WeaponType?,
+        isCrit: Boolean = false
     ) {
         val p = projectiles.firstOrNull { !it.active } ?: return
         p.active = true
@@ -716,6 +852,8 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         p.x = x; p.y = y; p.z = z
         p.vx = vx; p.vy = vy; p.vz = vz
         p.damage = damage
+        p.isCrit = isCrit
+        p.homingBoss = false
         p.life = if (fromPlayer) 1.6f else 3.2f
         if (weapon != null) {
             p.radius = weapon.beamWidth * 2.2f
@@ -723,12 +861,13 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             p.isFreeze = weapon.isFreeze
             p.isChain = weapon.isChain
             p.isBeam = weapon.isBeam
+            p.isMissile = weapon.isMissile
             p.r = weapon.color[0]; p.g = weapon.color[1]; p.b = weapon.color[2]
         } else {
             p.radius = 0.48f
             p.splashRadius = 0f
-            p.isFreeze = false; p.isChain = false; p.isBeam = false
-            p.r = 1f; p.g = 0.2f; p.b = 0.42f
+            p.isFreeze = false; p.isChain = false; p.isBeam = false; p.isMissile = false
+            p.r = 1f; p.g = 0.22f; p.b = 0.44f
         }
     }
 
@@ -744,49 +883,47 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                 obs.x += obs.vx * dt * freezeScale
                 if (obs.x > 3.3f || obs.x < -3.3f) obs.vx = -obs.vx
             }
-            if (obs.kind == ObstacleKind.FALLING_ROCK) {
-                if (obs.z - playerZ < 24f && obs.y > 0f) {
-                    obs.y = (obs.y - 14f * dt * freezeScale).coerceAtLeast(0f)
+            if (obs.kind == ObstacleKind.FALLING_STRUCTURE && obs.z - playerZ < 24f && obs.y > 0f) {
+                obs.y = (obs.y - 14f * dt * freezeScale).coerceAtLeast(0f)
+            }
+            if (obs.kind == ObstacleKind.COLLAPSING_BRIDGE && obs.z - playerZ < 10f) {
+                obs.collapseTriggered = true
+            }
+            if (obs.kind == ObstacleKind.SECURITY_TURRET && obs.z - playerZ in 10f..48f) {
+                obs.turretCooldown -= dt * freezeScale
+                if (obs.turretCooldown <= 0f) {
+                    obs.turretCooldown = 1.6f
+                    fireProjectile(false, obs.x, 1.1f, obs.z - 0.8f, (playerX - obs.x) * 0.6f, 0f, forwardSpeed - 20f, 15f, null)
                 }
             }
 
-            // Player interaction / collision
+            if (obs.branchIndex != activeBranchIndex && trackSpline.sample(obs.z).splitOffset > 0.35f) continue
+
             val dz = abs(obs.z - playerZ)
             val dx = abs(obs.x - playerX)
             if (dz < obs.depth * 0.5f + 0.45f && dx < obs.width * 0.5f + 0.42f) {
                 when (obs.kind) {
                     ObstacleKind.RAMP -> {
                         if (playerY < 2.2f) {
-                            velY = 14.5f
-                            isGrounded = false
-                            canDoubleJump = true
+                            velY = 14.5f; isGrounded = false; canDoubleJump = true
                             feedback?.onJump(true)
                         }
                     }
                     ObstacleKind.WALL_RUN_PANEL -> {
-                        if (wallRunTimer <= 0f) {
-                            wallRunTimer = 1.4f
-                            canDoubleJump = true
-                        }
+                        if (wallRunTimer <= 0f) { wallRunTimer = 1.4f; canDoubleJump = true }
                     }
                     ObstacleKind.ZIPLINE_RAIL -> {
-                        if (playerY > 1.4f && ziplineTimer <= 0f) {
-                            ziplineTimer = 1.7f
-                        }
+                        if (playerY > 1.4f && ziplineTimer <= 0f) ziplineTimer = 1.7f
                     }
                     ObstacleKind.GRAPPLE_ANCHOR -> {
-                        if (grappleTimer <= 0f) {
-                            grappleTimer = 0.65f
-                            canDoubleJump = true
-                        }
+                        if (grappleTimer <= 0f) { grappleTimer = 0.65f; canDoubleJump = true }
                     }
-                    ObstacleKind.MOVING_PLATFORM -> {
-                        // handled in floorY
-                    }
-                    ObstacleKind.HIGH_BEAM -> {
+                    ObstacleKind.MOVING_PLATFORM -> {}
+                    ObstacleKind.ENERGY_BARRIER, ObstacleKind.HYDRAULIC_HAMMER -> {
                         val playerTop = playerY + if (slideTimer > 0f) 0.72f else 1.65f
                         if (playerTop > obs.y && playerY < obs.y + obs.height) {
                             applyPlayerDamage(16f)
+                            spawnBurstTrack(obs.z, obs.x, 1.0f, 14, 1f, 0.4f, 0.15f, 5f)
                             obs.active = false
                         }
                     }
@@ -794,6 +931,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                         val playerTop = playerY + if (slideTimer > 0f) 0.72f else 1.65f
                         if (playerTop > obs.y && playerY < obs.y + obs.height - 0.15f) {
                             applyPlayerDamage(18f)
+                            spawnBurstTrack(obs.z, obs.x, 0.9f, 18, 1f, 0.45f, 0.12f, 6.5f)
                             obs.active = false
                         }
                     }
@@ -812,21 +950,24 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             c.spin += dt * 3.2f
             c.bobPhase += dt * 4.0f
 
-            // Magnet attraction when close (stronger when speed shoes/UFO active)
+            if (c.branchIndex != activeBranchIndex && trackSpline.sample(c.z).splitOffset > 0.35f) continue
+
             val dx = playerX - c.x
             val dy = (playerY + 0.85f) - c.y
             val dz = playerZ - c.z
             val distSq = dx * dx + dy * dy + dz * dz
-            val magnetRadius = if (ufoTimer > 0f || jetpackTimer > 0f) 36f else 10.5f
+            val magnetRadius = when {
+                magnetTimer > 0f -> 56f
+                ufoTimer > 0f || jetpackTimer > 0f -> 36f
+                else -> 11.0f
+            }
             if (distSq < magnetRadius) {
                 val pull = 12f * dt
-                c.x += dx * pull
-                c.y += dy * pull
-                c.z += dz * pull
+                c.x += dx * pull; c.y += dy * pull; c.z += dz * pull
             }
             if (distSq < 1.65f) {
                 collectItem(c.type)
-                spawnBurst(c.x, c.y, c.z, 10, c.type.color[0], c.type.color[1], c.type.color[2], 4f)
+                spawnBurstTrack(c.z, c.x, c.y, 10, c.type.color[0], c.type.color[1], c.type.color[2], 4f)
                 c.active = false
             }
         }
@@ -834,18 +975,18 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
 
     private fun collectItem(item: ItemType) {
         feedback?.onPickup(item)
-        xpRun += 8
+        xpRun += 10
         when (item) {
-            ItemType.GOLDEN_ORB -> { coinsRun += 5; score += 50L }
-            ItemType.BLUE_CRYSTAL -> { gemsRun += 1; score += 140L }
-            ItemType.PURPLE_GEM -> { gemsRun += 3; score += 260L }
-            ItemType.RAINBOW_CORE -> { gemsRun += 6; coinsRun += 25; score += 600L; skillCharge = (skillCharge + 0.4f).coerceAtMost(1f) }
+            ItemType.GOLDEN_ORB -> { coinsRun += 6; score += 60L }
+            ItemType.BLUE_CRYSTAL -> { gemsRun += 1; score += 150L }
+            ItemType.PURPLE_GEM -> { gemsRun += 3; score += 280L }
+            ItemType.RAINBOW_CORE -> { gemsRun += 6; coinsRun += 25; score += 650L; skillCharge = (skillCharge + 0.4f).coerceAtMost(1f) }
             ItemType.JETPACK -> { jetpackTimer = 6.0f }
             ItemType.ENERGY_SHIELD -> { shieldTimer = 8.0f }
             ItemType.SPEED_SHOES -> { speedShoesTimer = 7.0f }
-            ItemType.POWER_GLOVES -> { powerGlovesTimer = 9.0f }
-            ItemType.HEALTH_POTION -> { health = (health + 38f).coerceAtMost(maxHealth) }
-            ItemType.ARMOR_CRYSTAL -> { armor = (armor + 35f).coerceAtMost(maxArmor) }
+            ItemType.POWER_GLOVES -> { powerGlovesTimer = 10.0f }
+            ItemType.HEALTH_POTION -> { health = (health + 42f).coerceAtMost(maxHealth) }
+            ItemType.ARMOR_CRYSTAL -> { armor = (armor + 38f).coerceAtMost(maxArmor) }
             ItemType.REGEN_CORE -> { regenTimer = 10.0f }
             ItemType.MINI_DRONE -> { droneTimer = 12.0f }
             ItemType.UFO_TRANSFORM -> { ufoTimer = 7.5f; invulnTimer = maxOf(invulnTimer, 7.5f) }
@@ -854,6 +995,17 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                 if (mode == GameMode.TIME_ATTACK) timeAttackRemaining += 8f
             }
             ItemType.INVINCIBILITY -> { invincibilityTimer = 6.5f }
+            ItemType.MISSILE_PACK -> { currentWeapon = WeaponType.MINI_ROCKET; skillCharge = (skillCharge + 0.3f).coerceAtMost(1f) }
+            ItemType.WEAPON_UPGRADE -> { tempWeaponBoost = (tempWeaponBoost + 1).coerceAtMost(4); score += 320L }
+            ItemType.MAGNET_CORE -> { magnetTimer = 12.0f }
+            ItemType.DIVINE_RELIC -> {
+                health = maxHealth
+                armor = maxArmor
+                gemsRun += 10
+                coinsRun += 120
+                score += 1200L
+                invincibilityTimer = maxOf(invincibilityTimer, 5.0f)
+            }
         }
     }
 
@@ -861,6 +1013,11 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         val freezeScale = if (timeFreezeTimer > 0f) 0.25f else 1.0f
         for (e in enemies) {
             if (!e.active) continue
+            if (e.isDying) {
+                e.deathTimer += dt
+                if (e.deathTimer >= 0.45f) e.active = false
+                continue
+            }
             if (e.z < playerZ - 10f) {
                 e.active = false
                 continue
@@ -874,41 +1031,38 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                 e.x += e.vx * dt * eScale
                 if (e.x > 3.2f || e.x < -3.2f) e.vx = -e.vx
             }
-            // Hovering drones bob
-            if (e.type == EnemyType.DRONE) {
+            e.turnYaw = atan2((playerX - e.x), (e.z - playerZ).coerceAtLeast(3f)) * 45f
+            if (e.type.isFlying) {
                 e.y = 1.6f + sin(e.animPhase) * 0.35f
             }
 
-            // Enemy firing
             val distZ = e.z - playerZ
-            if (distZ in 8f..52f) {
+            if (distZ in 8f..54f) {
                 e.attackTimer -= dt * eScale
                 e.isCharging = e.attackTimer < 0.45f
                 if (e.attackTimer <= 0f) {
-                    e.attackTimer = 1.9f + rng.nextFloat() * 1.1f
+                    e.attackTimer = 1.85f + rng.nextFloat() * 1.1f
                     val dx = playerX - e.x
                     val dy = (playerY + 0.9f) - (e.y + 0.9f)
-                    val len = kotlin.math.sqrt(dx * dx + dy * dy + distZ * distZ).coerceAtLeast(1f)
+                    val len = sqrt(dx * dx + dy * dy + distZ * distZ).coerceAtLeast(1f)
                     val pSpeed = 24f
                     fireProjectile(
                         fromPlayer = false,
                         x = e.x, y = e.y + 0.9f, z = e.z - 0.8f,
-                        vx = (dx / len) * pSpeed,
-                        vy = (dy / len) * pSpeed,
-                        vz = forwardSpeed - 18f,
-                        damage = e.type.damage,
-                        weapon = null
+                        vx = (dx / len) * pSpeed, vy = (dy / len) * pSpeed, vz = forwardSpeed - 18f,
+                        damage = e.type.damage, weapon = null
                     )
                 }
             }
 
-            // Body collision with player
-            if (abs(e.z - playerZ) < 1.0f && abs(e.x - playerX) < 1.0f && abs(e.y - playerY) < 1.5f) {
+            if (e.branchIndex != activeBranchIndex && trackSpline.sample(e.z).splitOffset > 0.35f) continue
+
+            if (abs(e.z - playerZ) < 1.0f && abs(e.x - playerX) < 1.0f && abs(e.y - playerY) < 1.6f) {
                 if (dashTimer > 0f || invincibilityTimer > 0f) {
-                    damageEnemy(e, 150f)
+                    damageEnemy(e, 180f, isCrit = true)
                 } else {
                     applyPlayerDamage(e.type.damage)
-                    damageEnemy(e, 80f)
+                    damageEnemy(e, 90f, isCrit = false)
                 }
             }
         }
@@ -925,25 +1079,31 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         boss.maxHp = bType.maxHp * (1f + bossesDefeatedRun * 0.25f)
         boss.hp = boss.maxHp
         boss.phase = 1
+        boss.introTimer = 2.2f
+        boss.armorStage = 0
         boss.x = 0f
         boss.y = if (bType == BossType.MECHA_DRAGON || bType == BossType.COSMIC_GUARDIAN) 2.2f else 0f
-        boss.z = playerZ + 38f
-        boss.attackCooldown = 2.0f
+        boss.z = playerZ + 40f
+        boss.attackCooldown = 2.2f
         boss.activeAttack = 0
+        boss.attackKind = BossAttackKind.NONE
         boss.attackTimer = 0f
-        boss.weakPointExposed = false
+        boss.shockwaveRadius = 0f
+        boss.weakPointExposed = true
         boss.defeatSlowMoDone = false
+        cameraShake = 0.65f
         feedback?.onBossSpawn(bType)
-        addPointLight(boss.x, boss.y + 2.5f, boss.z, bType.glowColor[0], bType.glowColor[1], bType.glowColor[2], 6.0f, 1.5f)
+        val wp = trackSpline.toWorldPos(boss.z, boss.x, boss.y + 3.5f, 1)
+        addPointLight(wp[0], wp[1], wp[2], bType.glowColor[0], bType.glowColor[1], bType.glowColor[2], 7.0f, 1.5f)
     }
 
     private fun updateBoss(dt: Float) {
         if (!boss.active) return
         boss.animTime += dt
         boss.hitFlash = (boss.hitFlash - dt * 5f).coerceAtLeast(0f)
+        boss.introTimer = (boss.introTimer - dt).coerceAtLeast(0f)
 
-        // Boss paces ahead of player!
-        val desiredZ = playerZ + 34f
+        val desiredZ = playerZ + 35f
         boss.z += (desiredZ - boss.z) * (10f * dt).coerceAtMost(1f)
         boss.x += (sin(boss.animTime * 1.15f) * 2.8f - boss.x) * (2.5f * dt).coerceAtMost(1f)
 
@@ -953,46 +1113,96 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             hpRatio < 0.70f -> 2
             else -> 1
         }
+        val newArmorStage = when {
+            hpRatio < 0.35f -> 2
+            hpRatio < 0.70f -> 1
+            else -> 0
+        }
+        if (newArmorStage > boss.armorStage) {
+            boss.armorStage = newArmorStage
+            cameraShake = maxOf(cameraShake, 0.55f)
+            spawnBurstTrack(boss.z, boss.x, boss.y + 3.8f, 28, 1f, 0.65f, 0.2f, 9f)
+            feedback?.onExplosion(boss.x, boss.z, 0.85f)
+        }
 
         val freezeScale = if (timeFreezeTimer > 0f) 0.35f else 1.0f
-        if (boss.activeAttack == 0) {
+        if (boss.attackKind == BossAttackKind.NONE) {
             boss.weakPointExposed = true
+            boss.shockwaveRadius = 0f
             boss.attackCooldown -= dt * freezeScale * (1f + (boss.phase - 1) * 0.28f)
-            if (boss.attackCooldown <= 0f) {
-                boss.activeAttack = 1 + rng.nextInt(3)
+            if (boss.attackCooldown <= 0f && boss.introTimer <= 0f) {
+                val attackPool = when (boss.type) {
+                    BossType.DIVINE_GODDESS -> listOf(
+                        BossAttackKind.GODDESS_CELESTIAL_BEAM,
+                        BossAttackKind.GODDESS_HOLY_RAIN,
+                        BossAttackKind.GODDESS_ENERGY_SPHERE,
+                        BossAttackKind.GODDESS_WINGS_EXPLOSION,
+                        BossAttackKind.GODDESS_SUMMON_GUARDIANS,
+                        BossAttackKind.GODDESS_CIRCULAR_WAVE,
+                        BossAttackKind.GODDESS_LIGHT_SPEAR
+                    )
+                    else -> listOf(
+                        BossAttackKind.MECHA_GROUND_SLAM,
+                        BossAttackKind.MECHA_SHOULDER_CANNON,
+                        BossAttackKind.MECHA_GUIDED_MISSILE,
+                        BossAttackKind.MECHA_ENERGY_BEAM,
+                        BossAttackKind.MECHA_ARM_SWEEP,
+                        BossAttackKind.MECHA_SUMMON_DRONE,
+                        BossAttackKind.MECHA_GIANT_SHOCKWAVE
+                    )
+                }
+                boss.attackKind = attackPool[rng.nextInt(attackPool.size)]
+                boss.activeAttack = boss.attackKind.ordinal
                 boss.attackTimer = 2.2f
+                boss.shockwaveRadius = 0.5f
                 boss.targetLaneX = LANES[rng.nextInt(5)]
-                boss.weakPointExposed = boss.activeAttack != 1
+                boss.weakPointExposed = boss.attackKind != BossAttackKind.MECHA_ENERGY_BEAM &&
+                    boss.attackKind != BossAttackKind.GODDESS_CELESTIAL_BEAM
+
+                if (boss.attackKind == BossAttackKind.MECHA_SUMMON_DRONE) {
+                    spawnEnemy(EnemyType.COMBAT_DRONE, -1.6f, playerZ + 40f)
+                    spawnEnemy(EnemyType.COMBAT_DRONE, 1.6f, playerZ + 42f)
+                } else if (boss.attackKind == BossAttackKind.GODDESS_SUMMON_GUARDIANS) {
+                    spawnEnemy(EnemyType.CELESTIAL_SENTINEL, -1.6f, playerZ + 42f)
+                    spawnEnemy(EnemyType.DIVINE_WARRIOR, 1.6f, playerZ + 44f)
+                }
             }
         } else {
             boss.attackTimer -= dt * freezeScale
-            when (boss.activeAttack) {
-                1 -> {
-                    // Sweeping Laser Beam warning/damage
-                    if (boss.attackTimer < 1.0f && abs(playerX - boss.x) < 1.35f && playerY < 1.6f) {
-                        applyPlayerDamage(18f * dt * 4f)
-                    }
-                    addPointLight(boss.x, boss.y + 2.2f, boss.z - 8f, boss.type.glowColor[0], boss.type.glowColor[1], boss.type.glowColor[2], 5f, 12f)
-                }
-                2 -> {
-                    // Meteor / Falling hazard barrage on targetLaneX
-                    if (rng.nextFloat() < 0.12f) {
-                        spawnObstacle(ObstacleKind.FALLING_ROCK, boss.targetLaneX, 8.5f, playerZ + 20f)
+            when (boss.attackKind) {
+                BossAttackKind.MECHA_ENERGY_BEAM, BossAttackKind.GODDESS_CELESTIAL_BEAM -> {
+                    if (boss.attackTimer < 1.0f && abs(playerX - boss.x) < 1.45f && playerY < 1.8f) {
+                        applyPlayerDamage(20f * dt * 4f)
                     }
                 }
-                3 -> {
-                    // Plasma volley spread
-                    if ((boss.attackTimer * 4f).toInt() != ((boss.attackTimer + dt * freezeScale) * 4f).toInt()) {
+                BossAttackKind.MECHA_GROUND_SLAM, BossAttackKind.MECHA_GIANT_SHOCKWAVE,
+                BossAttackKind.GODDESS_WINGS_EXPLOSION, BossAttackKind.GODDESS_CIRCULAR_WAVE -> {
+                    boss.shockwaveRadius += 16f * dt * freezeScale
+                    if (boss.attackTimer < 0.7f && playerY < 0.65f && abs(boss.z - playerZ - boss.shockwaveRadius) < 3.5f) {
+                        applyPlayerDamage(16f)
+                    }
+                    if (boss.attackKind == BossAttackKind.MECHA_GROUND_SLAM && boss.attackTimer > 1.8f) {
+                        cameraShake = maxOf(cameraShake, 0.35f)
+                    }
+                }
+                BossAttackKind.GODDESS_HOLY_RAIN -> {
+                    if (rng.nextFloat() < 0.16f) {
+                        spawnObstacle(ObstacleKind.FALLING_STRUCTURE, boss.targetLaneX, 9.0f, playerZ + 22f)
+                    }
+                }
+                else -> {
+                    // Shoulder cannons, guided missiles, energy spheres, light spears, arm sweep
+                    if ((boss.attackTimer * 3.5f).toInt() != ((boss.attackTimer + dt * freezeScale) * 3.5f).toInt()) {
                         for (spread in -1..1) {
                             fireProjectile(
                                 fromPlayer = false,
-                                x = boss.x + spread * 1.2f,
-                                y = boss.y + 2.0f,
+                                x = boss.x + spread * 1.4f,
+                                y = boss.y + 2.4f,
                                 z = boss.z - 2f,
-                                vx = spread * 2.5f,
-                                vy = -0.8f,
+                                vx = spread * 2.4f + (if (boss.attackKind == BossAttackKind.MECHA_GUIDED_MISSILE) (playerX - boss.x) * 0.45f else 0f),
+                                vy = -0.85f,
                                 vz = forwardSpeed - 22f,
-                                damage = 16f,
+                                damage = 17f,
                                 weapon = null
                             )
                         }
@@ -1000,8 +1210,10 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                 }
             }
             if (boss.attackTimer <= 0f) {
+                boss.attackKind = BossAttackKind.NONE
                 boss.activeAttack = 0
-                boss.attackCooldown = 2.1f
+                boss.shockwaveRadius = 0f
+                boss.attackCooldown = 2.0f
             }
         }
     }
@@ -1018,38 +1230,51 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             p.y += p.vy * dt
             p.z += p.vz * dt
 
-            // Energy trail particle
             if (rng.nextFloat() < 0.55f) {
-                spawnParticle(p.x, p.y, p.z, 0f, 0f, 0f, if (p.isBeam) 0.42f else 0.24f, 0.16f, p.r, p.g, p.b, 0.9f)
+                val wp = trackSpline.toWorldPos(p.z, p.x, p.y, activeBranchIndex)
+                spawnParticle(wp[0], wp[1], wp[2], 0f, 0f, 0f, if (p.isBeam) 0.42f else 0.24f, 0.16f, p.r, p.g, p.b, 0.9f)
             }
 
             if (p.fromPlayer) {
-                // Check enemies
                 var hit = false
-                for (e in enemies) {
-                    if (!e.active) continue
-                    if (abs(p.z - e.z) < 1.5f && abs(p.x - e.x) < p.radius + 0.85f && abs(p.y - (e.y + 0.9f)) < 1.5f) {
-                        damageEnemy(e, p.damage)
-                        if (p.isFreeze) e.freezeTimer = 2.8f
-                        if (p.splashRadius > 0f) applySplashDamage(p.x, p.z, p.splashRadius, p.damage * 0.65f, p.r, p.g, p.b)
-                        if (p.isChain) triggerElectricChain(e, p.damage * 0.55f)
-                        if (!p.isBeam) {
-                            p.active = false
-                            hit = true
-                            break
+                // Allow destroying Armored Wreckage & Mines!
+                for (obs in obstacles) {
+                    if (!obs.active || !obs.destructible) continue
+                    if (abs(p.z - obs.z) < 1.5f && abs(p.x - obs.x) < p.radius + 0.9f) {
+                        obs.hp -= p.damage
+                        if (obs.hp <= 0f) {
+                            obs.active = false
+                            score += 120L
+                            spawnBurstTrack(obs.z, obs.x, 0.8f, 16, 1f, 0.5f, 0.2f, 6f)
+                        }
+                        if (!p.isBeam) { p.active = false; hit = true; break }
+                    }
+                }
+                if (!hit) {
+                    for (e in enemies) {
+                        if (!e.active || e.isDying) continue
+                        if (abs(p.z - e.z) < 1.6f && abs(p.x - e.x) < p.radius + 0.95f && abs(p.y - (e.y + 0.9f)) < 1.7f) {
+                            damageEnemy(e, p.damage, p.isCrit)
+                            if (p.isFreeze) e.freezeTimer = 2.8f
+                            if (p.splashRadius > 0f) applySplashDamage(p.x, p.z, p.splashRadius, p.damage * 0.65f, p.r, p.g, p.b)
+                            if (p.isChain) triggerElectricChain(e, p.damage * 0.55f)
+                            if (!p.isBeam) {
+                                p.active = false
+                                hit = true
+                                break
+                            }
                         }
                     }
                 }
-                // Check Boss
-                if (!hit && boss.active && abs(p.z - boss.z) < 3.2f && abs(p.x - boss.x) < 2.6f) {
-                    val mult = if (boss.weakPointExposed) 1.35f else 0.8f
-                    damageBoss(p.damage * mult)
-                    spawnBurst(p.x, p.y, p.z, 8, p.r, p.g, p.b, 4.5f)
-                    addPointLight(p.x, p.y, p.z, p.r, p.g, p.b, 3.6f, 8f)
+                if (!hit && boss.active && abs(p.z - boss.z) < 3.6f && abs(p.x - boss.x) < 3.2f) {
+                    val mult = if (boss.weakPointExposed) 1.40f else 0.8f
+                    damageBoss(p.damage * mult, isWeakHit = boss.weakPointExposed)
+                    val wp = trackSpline.toWorldPos(p.z, p.x, p.y, 1)
+                    spawnBurstWorld(wp[0], wp[1], wp[2], 8, p.r, p.g, p.b, 4.5f)
+                    addPointLight(wp[0], wp[1], wp[2], p.r, p.g, p.b, 3.6f, 8f)
                     if (!p.isBeam) p.active = false
                 }
             } else {
-                // Enemy projectile vs Player
                 if (abs(p.z - playerZ) < 1.0f && abs(p.x - playerX) < p.radius + 0.55f) {
                     val top = playerY + if (slideTimer > 0f) 0.8f else 1.7f
                     if (p.y in (playerY - 0.3f)..top) {
@@ -1062,84 +1287,105 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     }
 
     private fun applySplashDamage(x: Float, z: Float, radius: Float, dmg: Float, r: Float, g: Float, b: Float) {
-        addPointLight(x, 1.5f, z, r, g, b, 5.5f, 4.5f)
-        spawnBurst(x, 1.0f, z, 26, r, g, b, 9.5f)
+        val wp = trackSpline.toWorldPos(z, x, 1.2f, activeBranchIndex)
+        addPointLight(wp[0], wp[1], wp[2], r, g, b, 5.5f, 4.5f)
+        spawnBurstWorld(wp[0], wp[1], wp[2], 26, r, g, b, 9.5f)
+        cameraShake = maxOf(cameraShake, 0.25f)
         feedback?.onExplosion(x, z, 0.8f)
         for (e in enemies) {
-            if (!e.active) continue
+            if (!e.active || e.isDying) continue
             val dx = e.x - x
             val dz = e.z - z
             if (dx * dx + dz * dz <= radius * radius) {
-                damageEnemy(e, dmg)
+                damageEnemy(e, dmg, isCrit = false)
             }
         }
     }
 
     private fun triggerElectricChain(source: EnemyEntity, dmg: Float) {
         for (e in enemies) {
-            if (!e.active || e === source) continue
+            if (!e.active || e.isDying || e === source) continue
             val dx = e.x - source.x
             val dz = e.z - source.z
             if (dx * dx + dz * dz < 49f) {
-                damageEnemy(e, dmg)
-                spawnBurst((e.x + source.x) * 0.5f, 1.2f, (e.z + source.z) * 0.5f, 8, 0.35f, 0.85f, 1f, 3.5f)
+                damageEnemy(e, dmg, isCrit = false)
+                spawnBurstTrack((e.z + source.z) * 0.5f, (e.x + source.x) * 0.5f, 1.2f, 8, 0.35f, 0.85f, 1f, 3.5f)
                 break
             }
         }
     }
 
-    private fun damageEnemy(e: EnemyEntity, dmg: Float) {
+    private fun damageEnemy(e: EnemyEntity, dmg: Float, isCrit: Boolean) {
         e.hp -= dmg
         e.hitFlash = 1.0f
-        spawnBurst(e.x, e.y + 0.9f, e.z, 6, 1f, 0.85f, 0.3f, 3.5f)
-        if (e.hp <= 0f) {
-            e.active = false
+        if (isCrit) {
+            critCountRun++
+            lastCritTimer = 0.7f
+            spawnBurstTrack(e.z, e.x, e.y + 1.1f, 10, 1f, 0.88f, 0.2f, 4.8f)
+        } else {
+            spawnBurstTrack(e.z, e.x, e.y + 0.9f, 6, 1f, 0.85f, 0.3f, 3.5f)
+        }
+        if (e.hp <= 0f && !e.isDying) {
+            e.isDying = true
+            e.deathTimer = 0f
             enemiesDefeatedRun++
             combo++
             comboTimer = 4.0f
-            score += 220L * combo.coerceAtLeast(1)
-            xpRun += 25
+            val tierBonus = when (e.type.tier) {
+                EnemyTier.LIGHT -> 220L
+                EnemyTier.HEAVY -> 420L
+                EnemyTier.ELITE -> 780L
+            }
+            score += tierBonus * combo.coerceAtLeast(1)
+            xpRun += if (e.type.tier == EnemyTier.ELITE) 55 else 25
             skillCharge = (skillCharge + 0.14f).coerceAtMost(1f)
             val c = e.type.color
-            addPointLight(e.x, e.y + 1.2f, e.z, c[0], c[1], c[2], 5.2f, 4.2f)
-            spawnBurst(e.x, e.y + 0.9f, e.z, 24, c[0], c[1], c[2], 8.5f)
+            val wp = trackSpline.toWorldPos(e.z, e.x, e.y + 1.1f, e.branchIndex)
+            addPointLight(wp[0], wp[1], wp[2], c[0], c[1], c[2], 5.2f, 4.2f)
+            spawnBurstWorld(wp[0], wp[1], wp[2], 24, c[0], c[1], c[2], 8.5f)
             feedback?.onExplosion(e.x, e.z, 0.65f)
-            // Drop reward item!
-            spawnCollectible(
-                if (rng.nextFloat() < 0.25f) ItemType.HEALTH_POTION else ItemType.BLUE_CRYSTAL,
-                e.x, 0.85f, e.z
-            )
+            val drop = when {
+                e.type.tier == EnemyTier.ELITE -> ItemType.DIVINE_RELIC
+                rng.nextFloat() < 0.28f -> ItemType.HEALTH_POTION
+                else -> ItemType.BLUE_CRYSTAL
+            }
+            spawnCollectible(drop, e.x, 0.85f, e.z, e.branchIndex)
         }
     }
 
-    private fun damageBoss(dmg: Float) {
+    private fun damageBoss(dmg: Float, isWeakHit: Boolean) {
         if (!boss.active) return
         boss.hp -= dmg
         boss.hitFlash = 1.0f
+        if (isWeakHit) {
+            critCountRun++
+            lastCritTimer = 0.6f
+        }
         if (boss.hp <= 0f) {
             boss.hp = 0f
             boss.active = false
             bossesDefeatedRun++
             bossRushStage++
-            score += 3500L
-            gemsRun += 12
-            coinsRun += 180
-            xpRun += 180
+            score += 4500L
+            gemsRun += 15
+            coinsRun += 220
+            xpRun += 220
+            cameraShake = 0.9f
             if (!boss.defeatSlowMoDone) {
-                slowMoTimer = 1.15f
+                slowMoTimer = 1.25f
                 boss.defeatSlowMoDone = true
             }
             val gc = boss.type.glowColor
-            addPointLight(boss.x, boss.y + 2.5f, boss.z, gc[0], gc[1], gc[2], 9.0f, 2.5f)
-            spawnBurst(boss.x, boss.y + 2.2f, boss.z, 68, gc[0], gc[1], gc[2], 14f)
+            val wp = trackSpline.toWorldPos(boss.z, boss.x, boss.y + 3.2f, 1)
+            addPointLight(wp[0], wp[1], wp[2], gc[0], gc[1], gc[2], 9.0f, 2.5f)
+            spawnBurstWorld(wp[0], wp[1], wp[2], 72, gc[0], gc[1], gc[2], 14f)
             feedback?.onBossDefeat()
 
-            if (mode == GameMode.ADVENTURE || (mode == GameMode.BOSS_RUSH && bossRushStage >= BossType.entries.size)) {
+            if (mode == GameMode.ADVENTURE || (mode == GameMode.BOSS_RUSH && bossRushStage >= 5)) {
                 isVictory = true
                 animState = PlayerAnimState.VICTORY
                 feedback?.onVictory()
             } else {
-                // Shower celebratory orbs
                 for (i in -2..2) {
                     spawnCollectible(ItemType.RAINBOW_CORE, LANES[i + 2], 1.0f, playerZ + 18f + abs(i) * 3f)
                 }
@@ -1152,12 +1398,14 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         if (shieldTimer > 0f) {
             shieldTimer = (shieldTimer - 2.5f).coerceAtLeast(0f)
             invulnTimer = 0.45f
-            spawnBurst(playerX, playerY + 1f, playerZ, 16, 0.2f, 0.9f, 1f, 6f)
+            cameraShake = maxOf(cameraShake, 0.25f)
+            spawnBurstTrack(playerZ, playerX, playerY + 1f, 16, 0.2f, 0.9f, 1f, 6f)
             return
         }
         invulnTimer = 0.65f
         hitReactionTimer = 0.28f
         hitFlash = 1.0f
+        cameraShake = maxOf(cameraShake, 0.55f)
         combo = 0
         feedback?.onHit()
 
@@ -1175,29 +1423,49 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     }
 
     private fun spawnChunkContent(z: Float) {
+        val sample = trackSpline.sample(z)
+        if (sample.kind == TrackSegmentKind.SPLIT_ROUTE && sample.splitOffset > 0.4f) {
+            // Left Secret Route (branch 0): Rare Divine Items & Rainbow Cores!
+            spawnCollectible(ItemType.DIVINE_RELIC, 0f, 1.0f, z + 3f, branch = 0)
+            spawnCollectible(ItemType.PURPLE_GEM, 0f, 1.0f, z + 7f, branch = 0)
+            // Right Elite Route (branch 2): Elite/Heavy enemy + Bonus Gems!
+            val elite = if (world.bossType == BossType.DIVINE_GODDESS) EnemyType.CELESTIAL_SENTINEL else EnemyType.MECHA_KNIGHT
+            spawnEnemy(elite, 0f, z + 5f, branch = 2)
+            spawnCollectible(ItemType.RAINBOW_CORE, 0f, 1.0f, z + 10f, branch = 2)
+        }
+
         val r = rng.nextFloat()
         val lane = rng.nextInt(5)
         val laneX = LANES[lane]
 
         when {
-            r < 0.22f -> {
-                // Barrier or High Beam + Coin arc
-                val kind = if (rng.nextBoolean()) ObstacleKind.LOW_BARRIER else ObstacleKind.HIGH_BEAM
-                spawnObstacle(kind, laneX, if (kind == ObstacleKind.HIGH_BEAM) 1.05f else 0f, z)
-                for (k in 0..2) {
-                    spawnCollectible(ItemType.GOLDEN_ORB, laneX, if (kind == ObstacleKind.LOW_BARRIER) 2.0f else 0.55f, z - 2f + k * 2f)
+            r < 0.30f -> {
+                // Spawn among all 14 core obstacles!
+                val obsPool = listOf(
+                    ObstacleKind.INDUSTRIAL_CONTAINER,
+                    ObstacleKind.ENERGY_BARRIER,
+                    ObstacleKind.MECHANICAL_GATE,
+                    ObstacleKind.ROBOTIC_CRUSHER,
+                    ObstacleKind.HYDRAULIC_HAMMER,
+                    ObstacleKind.ROTATING_BLADES,
+                    ObstacleKind.LASER_GATE,
+                    ObstacleKind.FALLING_STRUCTURE,
+                    ObstacleKind.COLLAPSING_BRIDGE,
+                    ObstacleKind.MECHANICAL_PILLAR,
+                    ObstacleKind.ARMORED_WRECKAGE,
+                    ObstacleKind.FLOATING_CRYSTAL,
+                    ObstacleKind.ENERGY_RING,
+                    ObstacleKind.SECURITY_TURRET
+                )
+                val kind = obsPool[rng.nextInt(obsPool.size)]
+                val yOff = if (kind == ObstacleKind.FALLING_STRUCTURE) 8.5f else if (kind == ObstacleKind.ENERGY_BARRIER) 1.05f else 0f
+                val obs = spawnObstacle(kind, laneX, yOff, z)
+                if (kind == ObstacleKind.MECHANICAL_GATE || kind == ObstacleKind.LASER_GATE) {
+                    obs?.vx = if (rng.nextBoolean()) 3.0f else -3.0f
                 }
+                spawnCollectible(ItemType.GOLDEN_ORB, LANES[(lane + 2) % 5], 0.85f, z)
             }
-            r < 0.38f -> {
-                // Moving obstacle or laser gate + safe gem lane
-                val kind = if (rng.nextBoolean()) ObstacleKind.MOVING_BLOCK else ObstacleKind.LASER_GATE
-                val obs = spawnObstacle(kind, laneX, 0f, z)
-                if (kind == ObstacleKind.MOVING_BLOCK) obs?.vx = if (rng.nextBoolean()) 3.4f else -3.4f
-                val safeLane = (lane + 2) % 5
-                spawnCollectible(ItemType.BLUE_CRYSTAL, LANES[safeLane], 0.9f, z)
-            }
-            r < 0.54f -> {
-                // Parkour special: Ramp + Moving Platform or Wall Run + Zipline/Grapple!
+            r < 0.48f -> {
                 val pick = rng.nextInt(4)
                 when (pick) {
                     0 -> {
@@ -1216,16 +1484,15 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                     }
                     else -> {
                         spawnObstacle(ObstacleKind.GRAPPLE_ANCHOR, laneX, 3.4f, z)
-                        spawnObstacle(ObstacleKind.FLOOR_TRAP, laneX, 0f, z + 2f)
+                        spawnObstacle(ObstacleKind.COLLAPSING_BRIDGE, laneX, 0f, z + 2f)
                         spawnCollectible(ItemType.PURPLE_GEM, laneX, 3.3f, z + 2f)
                     }
                 }
             }
             else -> {
-                // Coin/gem trail
                 val item = when {
                     mode == GameMode.TREASURE_HUNT && rng.nextFloat() < 0.45f -> ItemType.PURPLE_GEM
-                    rng.nextFloat() < 0.14f -> ItemType.BLUE_CRYSTAL
+                    rng.nextFloat() < 0.16f -> ItemType.BLUE_CRYSTAL
                     else -> ItemType.GOLDEN_ORB
                 }
                 for (k in 0..3) {
@@ -1234,58 +1501,75 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             }
         }
 
-        // Spawn Enemies
+        // Spawn Enemies (all 17 Tiers scaling smoothly with distance!)
         val enemyChance = when (mode) {
-            GameMode.COMBAT_CHALLENGE -> 0.82f
+            GameMode.COMBAT_CHALLENGE -> 0.85f
             GameMode.BOSS_RUSH -> 0.25f
-            else -> 0.48f
+            else -> 0.50f
         }
         if (rng.nextFloat() < enemyChance) {
             val eLane = (lane + 1 + rng.nextInt(3)) % 5
-            val eType = EnemyType.entries[rng.nextInt(EnemyType.entries.size)]
-            val e = enemies.firstOrNull { !it.active }
-            if (e != null) {
-                e.active = true
-                e.type = eType
-                e.x = LANES[eLane]
-                e.y = if (eType == EnemyType.DRONE) 1.6f else 0f
-                e.z = z + 6f
-                e.vx = if (eType == EnemyType.MECH_CREATURE || eType == EnemyType.DRONE) 2.4f else 0f
-                e.maxHp = eType.maxHp * (1f + playerZ / 2000f)
-                e.hp = e.maxHp
-                e.attackTimer = 1.0f + rng.nextFloat() * 1.2f
-                e.freezeTimer = 0f
-                e.hitFlash = 0f
-            }
+            val tierBias = (rng.nextFloat() * 0.72f + (playerZ / 1400f).coerceAtMost(0.30f)).coerceIn(0f, 0.99f)
+            val eType = EnemyType.forDifficulty(tierBias, world)
+            spawnEnemy(eType, LANES[eLane], z + 6f)
         }
 
-        // Spawn Power-Ups & Recovery Items
-        if (rng.nextFloat() < 0.28f) {
+        // Spawn Power-Ups, Recovery & Rare Items
+        if (rng.nextFloat() < 0.30f) {
             val pLane = rng.nextInt(5)
             val powerPool = listOf(
                 ItemType.HEALTH_POTION, ItemType.ARMOR_CRYSTAL, ItemType.ENERGY_SHIELD,
                 ItemType.JETPACK, ItemType.SPEED_SHOES, ItemType.POWER_GLOVES,
                 ItemType.REGEN_CORE, ItemType.MINI_DRONE, ItemType.UFO_TRANSFORM,
-                ItemType.TIME_FREEZE, ItemType.INVINCIBILITY, ItemType.RAINBOW_CORE
+                ItemType.TIME_FREEZE, ItemType.INVINCIBILITY, ItemType.RAINBOW_CORE,
+                ItemType.MISSILE_PACK, ItemType.WEAPON_UPGRADE, ItemType.MAGNET_CORE,
+                ItemType.DIVINE_RELIC
             )
             spawnCollectible(powerPool[rng.nextInt(powerPool.size)], LANES[pLane], 0.95f, z + 4f)
         }
     }
 
-    private fun spawnObstacle(kind: ObstacleKind, x: Float, y: Float, z: Float): ObstacleEntity? {
+    private fun spawnEnemy(type: EnemyType, laneX: Float, sPos: Float, branch: Int = 1) {
+        val e = enemies.firstOrNull { !it.active } ?: return
+        e.active = true
+        e.isDying = false
+        e.deathTimer = 0f
+        e.type = type
+        e.branchIndex = branch
+        e.x = laneX
+        e.y = if (type.isFlying) 1.6f else 0f
+        e.z = sPos
+        e.vx = if (type.isFlying || type == EnemyType.ROBOTIC_WOLF || type == EnemyType.CYBERNETIC_BEAST) 2.2f else 0f
+        e.maxHp = type.maxHp * (1f + playerZ / 2000f)
+        e.hp = e.maxHp
+        e.attackTimer = 1.0f + rng.nextFloat() * 1.2f
+        e.freezeTimer = 0f
+        e.hitFlash = 0f
+    }
+
+    private fun spawnObstacle(kind: ObstacleKind, x: Float, y: Float, z: Float, branch: Int = 1): ObstacleEntity? {
         val o = obstacles.firstOrNull { !it.active } ?: return null
         o.active = true
         o.kind = kind
+        o.branchIndex = branch
         o.x = x; o.baseX = x
         o.y = y; o.z = z
         o.vx = 0f; o.vy = 0f
+        o.phase = rng.nextFloat() * 6.28f
+        o.turretCooldown = 1.2f
+        o.collapseTriggered = false
+        o.destructible = kind == ObstacleKind.ARMORED_WRECKAGE
+        o.hp = 55f
         when (kind) {
-            ObstacleKind.LOW_BARRIER -> { o.width = 1.45f; o.height = 1.05f; o.depth = 0.9f }
-            ObstacleKind.HIGH_BEAM -> { o.width = 1.55f; o.height = 1.15f; o.depth = 0.8f }
-            ObstacleKind.LASER_GATE -> { o.width = 1.50f; o.height = 2.4f; o.depth = 0.5f }
-            ObstacleKind.MOVING_BLOCK -> { o.width = 1.35f; o.height = 1.6f; o.depth = 1.2f }
-            ObstacleKind.FALLING_ROCK -> { o.width = 1.35f; o.height = 1.35f; o.depth = 1.35f }
-            ObstacleKind.FLOOR_TRAP -> { o.width = 1.45f; o.height = 0.35f; o.depth = 1.6f }
+            ObstacleKind.INDUSTRIAL_CONTAINER -> { o.width = 1.50f; o.height = 1.18f; o.depth = 1.25f }
+            ObstacleKind.ENERGY_BARRIER -> { o.width = 1.55f; o.height = 1.15f; o.depth = 0.8f }
+            ObstacleKind.LASER_GATE, ObstacleKind.MECHANICAL_GATE -> { o.width = 1.55f; o.height = 2.4f; o.depth = 0.6f }
+            ObstacleKind.ROBOTIC_CRUSHER, ObstacleKind.HYDRAULIC_HAMMER -> { o.width = 1.45f; o.height = 1.8f; o.depth = 1.1f }
+            ObstacleKind.ROTATING_BLADES, ObstacleKind.ENERGY_RING -> { o.width = 1.5f; o.height = 1.5f; o.depth = 0.8f }
+            ObstacleKind.FALLING_STRUCTURE -> { o.width = 1.4f; o.height = 1.4f; o.depth = 1.4f }
+            ObstacleKind.COLLAPSING_BRIDGE -> { o.width = 1.48f; o.height = 0.4f; o.depth = 1.75f }
+            ObstacleKind.MECHANICAL_PILLAR, ObstacleKind.FLOATING_CRYSTAL -> { o.width = 1.2f; o.height = 2.8f; o.depth = 1.2f }
+            ObstacleKind.ARMORED_WRECKAGE, ObstacleKind.SECURITY_TURRET -> { o.width = 1.3f; o.height = 1.3f; o.depth = 1.3f }
             ObstacleKind.RAMP -> { o.width = 1.55f; o.height = 0.9f; o.depth = 2.8f }
             ObstacleKind.MOVING_PLATFORM -> { o.width = 2.4f; o.height = 0.45f; o.depth = 5.5f }
             ObstacleKind.WALL_RUN_PANEL -> { o.width = 0.6f; o.height = 3.0f; o.depth = 8.0f }
@@ -1295,10 +1579,11 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         return o
     }
 
-    private fun spawnCollectible(type: ItemType, x: Float, y: Float, z: Float) {
+    private fun spawnCollectible(type: ItemType, x: Float, y: Float, z: Float, branch: Int = 1) {
         val c = collectibles.firstOrNull { !it.active } ?: return
         c.active = true
         c.type = type
+        c.branchIndex = branch
         c.x = x; c.y = y; c.z = z
         c.spin = rng.nextFloat() * 6.28f
         c.bobPhase = rng.nextFloat() * 6.28f
@@ -1308,13 +1593,13 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         for (side in intArrayOf(-1, 1)) {
             val prop = sceneryProps.firstOrNull { !it.active || it.z < playerZ - 26f } ?: continue
             prop.active = true
-            prop.kind = rng.nextInt(3)
-            prop.x = side * (7.2f + rng.nextFloat() * 7.5f)
+            prop.kind = rng.nextInt(4)
+            prop.x = side * (8.5f + rng.nextFloat() * 8.5f)
             prop.y = -0.3f
             prop.z = z + rng.nextFloat() * 4f
-            prop.sx = 1.2f + rng.nextFloat() * 2.2f
-            prop.sy = 3.0f + rng.nextFloat() * 7.5f
-            prop.sz = 1.2f + rng.nextFloat() * 2.2f
+            prop.sx = 1.3f + rng.nextFloat() * 2.4f
+            prop.sy = 3.5f + rng.nextFloat() * 8.5f
+            prop.sz = 1.3f + rng.nextFloat() * 2.4f
             prop.rotY = rng.nextFloat() * 3.14f
             val ag = world.accentGlow
             prop.r = ag[0]; prop.g = ag[1]; prop.b = ag[2]
@@ -1328,33 +1613,40 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         weatherSpawnTimer = 0f
         val count = if (weather == WeatherType.RAIN || weather == WeatherType.STORM) 3 else 2
         for (i in 0 until count) {
-            val x = playerX + (rng.nextFloat() - 0.5f) * 20f
-            val z = playerZ + 4f + rng.nextFloat() * 34f
+            val lx = playerX + (rng.nextFloat() - 0.5f) * 20f
+            val ls = playerZ + 4f + rng.nextFloat() * 34f
+            val wp = trackSpline.toWorldPos(ls, lx, 11f, activeBranchIndex)
             when (weather) {
                 WeatherType.RAIN, WeatherType.STORM ->
-                    spawnParticle(x, 12f, z, -1.2f, -22f, -2f, 0.14f, 0.65f, 0.45f, 0.85f, 1f, 0.65f)
+                    spawnParticle(wp[0], wp[1], wp[2], -1.2f, -22f, -2f, 0.14f, 0.65f, 0.45f, 0.85f, 1f, 0.65f)
                 WeatherType.SNOW ->
-                    spawnParticle(x, 10f, z, (rng.nextFloat() - 0.5f) * 2f, -4.5f, -1f, 0.22f, 1.5f, 0.92f, 0.96f, 1f, 0.85f)
+                    spawnParticle(wp[0], wp[1], wp[2], (rng.nextFloat() - 0.5f) * 2f, -4.5f, -1f, 0.22f, 1.5f, 0.92f, 0.96f, 1f, 0.85f)
                 WeatherType.WIND ->
-                    spawnParticle(x, 1f + rng.nextFloat() * 6f, z, -10f, 0.4f, -4f, 0.20f, 0.8f, 1f, 0.85f, 0.55f, 0.55f)
+                    spawnParticle(wp[0], wp[1] - 6f, wp[2], -10f, 0.4f, -4f, 0.20f, 0.8f, 1f, 0.85f, 0.55f, 0.55f)
                 WeatherType.FOG ->
-                    spawnParticle(x, 0.6f + rng.nextFloat() * 2.5f, z, 0.5f, 0.2f, 0f, 1.2f, 1.4f, world.fogColor[0], world.fogColor[1], world.fogColor[2], 0.16f)
+                    spawnParticle(wp[0], wp[1] - 8f, wp[2], 0.5f, 0.2f, 0f, 1.2f, 1.4f, world.fogColor[0], world.fogColor[1], world.fogColor[2], 0.16f)
                 else -> {}
             }
         }
     }
 
-    fun spawnBurst(x: Float, y: Float, z: Float, count: Int, r: Float, g: Float, b: Float, speed: Float) {
+    private fun spawnBurstTrack(s: Float, laneX: Float, heightY: Float, count: Int, c: FloatArray, speed: Float) {
+        val wp = trackSpline.toWorldPos(s, laneX, heightY, activeBranchIndex)
+        spawnBurstWorld(wp[0], wp[1], wp[2], count, c[0], c[1], c[2], speed)
+    }
+
+    private fun spawnBurstTrack(s: Float, laneX: Float, heightY: Float, count: Int, r: Float, g: Float, b: Float, speed: Float) {
+        val wp = trackSpline.toWorldPos(s, laneX, heightY, activeBranchIndex)
+        spawnBurstWorld(wp[0], wp[1], wp[2], count, r, g, b, speed)
+    }
+
+    fun spawnBurstWorld(wx: Float, wy: Float, wz: Float, count: Int, r: Float, g: Float, b: Float, speed: Float) {
         for (i in 0 until count) {
             val vx = (rng.nextFloat() - 0.5f) * 2f * speed
             val vy = (rng.nextFloat() * 0.9f + 0.1f) * speed
             val vz = (rng.nextFloat() - 0.5f) * 2f * speed
-            spawnParticle(x, y, z, vx, vy, vz, 0.28f + rng.nextFloat() * 0.35f, 0.38f + rng.nextFloat() * 0.25f, r, g, b, 0.95f)
+            spawnParticle(wx, wy, wz, vx, vy, vz, 0.28f + rng.nextFloat() * 0.35f, 0.38f + rng.nextFloat() * 0.25f, r, g, b, 0.95f)
         }
-    }
-
-    private fun spawnBurst(x: Float, y: Float, z: Float, count: Int, c: FloatArray, speed: Float) {
-        spawnBurst(x, y, z, count, c[0], c[1], c[2], speed)
     }
 
     private fun spawnParticle(
@@ -1379,9 +1671,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                 p.active = false
                 continue
             }
-            p.x += p.vx * dt
-            p.y += p.vy * dt
-            p.z += p.vz * dt
+            p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt
             p.a = (p.life / p.maxLife).coerceIn(0f, 1f)
         }
     }
@@ -1402,7 +1692,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         }
     }
 
-    private fun auraColor(idx: Int): FloatArray =
+    private fun auraColor(): FloatArray =
         if (aura == AuraId.NONE) character.eyeGlowColor else aura.color
 
     fun snapshot(fps: Int): HudSnapshot {
@@ -1411,11 +1701,21 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             invincibilityTimer > 0f -> "INVINCIBLE (${invincibilityTimer.toInt() + 1}s)"
             jetpackTimer > 0f -> "JETPACK (${jetpackTimer.toInt() + 1}s)"
             timeFreezeTimer > 0f -> "TIME FREEZE (${timeFreezeTimer.toInt() + 1}s)"
-            powerGlovesTimer > 0f -> "POWER x1.5 (${powerGlovesTimer.toInt() + 1}s)"
+            powerGlovesTimer > 0f -> "2x DMG (${powerGlovesTimer.toInt() + 1}s)"
             speedShoesTimer > 0f -> "TURBO (${speedShoesTimer.toInt() + 1}s)"
+            magnetTimer > 0f -> "MAGNET (${magnetTimer.toInt() + 1}s)"
             droneTimer > 0f -> "DRONE (${droneTimer.toInt() + 1}s)"
             else -> ""
         }
+        val curTrack = trackSpline.sample(playerZ, activeBranchIndex)
+        val trackLabel = if (curTrack.splitOffset > 0.35f) {
+            when (activeBranchIndex) {
+                0 -> "SECRET LEFT ROUTE"
+                2 -> "ELITE RIGHT ROUTE"
+                else -> "SPLIT CENTER ROUTE"
+            }
+        } else curTrack.kind.label
+
         return HudSnapshot(
             health = health,
             maxHealth = maxHealth,
@@ -1427,6 +1727,8 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             gemsRun = gemsRun,
             xpRun = xpRun,
             combo = combo,
+            critCountRun = critCountRun,
+            lastCritTimer = lastCritTimer,
             weapon = currentWeapon,
             skillCharge = skillCharge,
             dashCooldown = dashCooldown,
@@ -1434,9 +1736,17 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             activePowerLabel = activePower,
             bossActive = boss.active,
             bossName = boss.type.displayName,
+            bossSubtitle = boss.type.subtitle,
             bossHealth = boss.hp,
             bossMaxHealth = boss.maxHp,
             bossPhase = boss.phase,
+            bossAttackWarning = if (boss.active) boss.attackKind.label else "",
+            bossIntroBanner = if (boss.active && boss.introTimer > 0f) "${boss.type.displayName} — ${boss.type.subtitle}" else "",
+            lockOnActive = lockOnActive,
+            weakPointLock = weakPointLocked,
+            trackSectionLabel = trackLabel,
+            activeEventLabel = if (eventTimer > 0f) activeEvent.title else "",
+            specialSectionLabel = specialSection.title,
             world = world,
             timeOfDay = timeOfDay,
             weather = weather,

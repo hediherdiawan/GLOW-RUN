@@ -77,6 +77,7 @@ class GlowRunViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             settings.collect { s ->
+                soundEngine.bgmEnabled = s.bgmEnabled
                 soundEngine.bgmVolume = s.bgmVolume
                 soundEngine.sfxVolume = s.sfxVolume
                 soundEngine.vibrationEnabled = s.controls.vibration
@@ -262,6 +263,13 @@ class GlowRunViewModel(application: Application) : AndroidViewModel(application)
     fun updateAudio(bgm: Float, sfx: Float) {
         viewModelScope.launch {
             repo.updateSettings { it.copy(bgmVolume = bgm, sfxVolume = sfx) }
+        }
+    }
+
+    fun setBgmEnabled(enabled: Boolean) {
+        soundEngine.bgmEnabled = enabled
+        viewModelScope.launch {
+            repo.updateSettings { it.copy(bgmEnabled = enabled) }
         }
     }
 

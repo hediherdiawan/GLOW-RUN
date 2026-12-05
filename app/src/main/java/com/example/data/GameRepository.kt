@@ -28,9 +28,9 @@ data class PlayerProgress(
     val selectedBackpack: BackpackId = BackpackId.AERO_PACK,
     val selectedAura: AuraId = AuraId.CYAN_PULSE,
     val selectedWeapon: WeaponType = WeaponType.PLASMA_BLASTER,
-    val selectedWorld: WorldId = WorldId.FUTURE_CITY,
+    val selectedWorld: WorldId = WorldId.NEON_CYBER_CITY,
     val selectedMode: GameMode = GameMode.ENDLESS_RUN,
-    val weaponLevels: List<Int> = List(8) { 1 },
+    val weaponLevels: List<Int> = List(WeaponType.entries.size) { 1 },
     val armorUpgradeLevel: Int = 1,
     val healthUpgradeLevel: Int = 1,
     val skillUpgradeLevel: Int = 1,
@@ -45,6 +45,7 @@ data class PlayerProgress(
 
 data class AppSettings(
     val graphics: GraphicsConfig = GraphicsConfig.forPreset(GraphicsPreset.HIGH),
+    val bgmEnabled: Boolean = true,
     val bgmVolume: Float = 0.65f,
     val sfxVolume: Float = 0.85f,
     val controls: ControlSettings = ControlSettings(),
@@ -57,7 +58,7 @@ class GameRepository(context: Context) {
         context.applicationContext,
         GlowRunDatabase::class.java,
         "glow_run_save.db"
-    ).build()
+    ).fallbackToDestructiveMigration(true).build()
 
     private val dao = db.saveDao()
 
@@ -129,9 +130,13 @@ class GameRepository(context: Context) {
             .mapNotNull { runCatching { CharacterId.valueOf(it.trim()) }.getOrNull() }
             .toSet()
             .ifEmpty { setOf(CharacterId.PIP) }
+        val weaponCount = WeaponType.entries.size
         val levels = weaponLevelsCsv.split(",")
             .mapNotNull { it.trim().toIntOrNull() }
-            .let { if (it.size == 8) it else List(8) { 1 } }
+            .let { parsed ->
+                if (parsed.size == weaponCount) parsed
+                else List(weaponCount) { i -> parsed.getOrElse(i) { 1 } }
+            }
         val achievements = unlockedAchievementsCsv.split(",")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -148,7 +153,7 @@ class GameRepository(context: Context) {
             selectedBackpack = runCatching { BackpackId.valueOf(selectedBackpack) }.getOrDefault(BackpackId.AERO_PACK),
             selectedAura = runCatching { AuraId.valueOf(selectedAura) }.getOrDefault(AuraId.CYAN_PULSE),
             selectedWeapon = runCatching { WeaponType.valueOf(selectedWeapon) }.getOrDefault(WeaponType.PLASMA_BLASTER),
-            selectedWorld = runCatching { WorldId.valueOf(selectedWorld) }.getOrDefault(WorldId.FUTURE_CITY),
+            selectedWorld = WorldId.fromSavedName(selectedWorld),
             selectedMode = runCatching { GameMode.valueOf(selectedMode) }.getOrDefault(GameMode.ENDLESS_RUN),
             weaponLevels = levels,
             armorUpgradeLevel = armorUpgradeLevel,
@@ -205,9 +210,11 @@ class GameRepository(context: Context) {
             particleDensity = particleDensity,
             motionBlur = motionBlur,
             depthOfField = depthOfField,
+            lodDistance = lodDistance,
             maxDynamicLights = maxDynamicLights,
             fpsLimit = fpsLimit
         ),
+        bgmEnabled = bgmEnabled,
         bgmVolume = bgmVolume,
         sfxVolume = sfxVolume,
         controls = ControlSettings(
@@ -243,8 +250,10 @@ class GameRepository(context: Context) {
         particleDensity = graphics.particleDensity,
         motionBlur = graphics.motionBlur,
         depthOfField = graphics.depthOfField,
+        lodDistance = graphics.lodDistance,
         maxDynamicLights = graphics.maxDynamicLights,
         fpsLimit = graphics.fpsLimit,
+        bgmEnabled = bgmEnabled,
         bgmVolume = bgmVolume,
         sfxVolume = sfxVolume,
         sensitivity = controls.sensitivity,

@@ -32,17 +32,11 @@ object MeshBuilder {
     fun createBox(instanced: Boolean = false): Mesh {
         val b = Builder()
         val faces = arrayOf(
-            // front +Z
             floatArrayOf(0f, 0f, 1f, 1f, 0f, 0f, -0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f),
-            // back -Z
             floatArrayOf(0f, 0f, -1f, -1f, 0f, 0f, 0.5f, -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f),
-            // right +X
             floatArrayOf(1f, 0f, 0f, 0f, 0f, -1f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0.5f),
-            // left -X
             floatArrayOf(-1f, 0f, 0f, 0f, 0f, 1f, -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f, -0.5f),
-            // top +Y
             floatArrayOf(0f, 1f, 0f, 1f, 0f, 0f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, -0.5f, -0.5f, 0.5f, -0.5f),
-            // bottom -Y
             floatArrayOf(0f, -1f, 0f, 1f, 0f, 0f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, -0.5f, -0.5f, 0.5f)
         )
         for (f in faces) {
@@ -91,6 +85,160 @@ object MeshBuilder {
         return b.build(instanced)
     }
 
+    /**
+     * Smooth capsule mesh normalized to unit height (-0.5..0.5) and diameter 1.0 along X/Z.
+     */
+    fun createCapsule(hemiStacks: Int = 6, slices: Int = 18): Mesh {
+        val b = Builder()
+        val r = 0.5f
+        val cylHalf = 0.25f
+        val rings = ArrayList<Pair<Float, Float>>() // (y, radius)
+        // Top cap
+        for (i in 0..hemiStacks) {
+            val a = (i.toFloat() / hemiStacks) * (PI.toFloat() * 0.5f)
+            rings += Pair(cylHalf + cos(a) * 0.25f, sin(a) * r)
+        }
+        // Bottom cap
+        for (i in 0..hemiStacks) {
+            val a = (i.toFloat() / hemiStacks) * (PI.toFloat() * 0.5f)
+            rings += Pair(-cylHalf - sin(a) * 0.25f, cos(a) * r)
+        }
+
+        for ((ri, pair) in rings.withIndex()) {
+            val y = pair.first
+            val rad = pair.second
+            val v = ri.toFloat() / (rings.size - 1).coerceAtLeast(1)
+            val nyCap = when {
+                y > cylHalf -> (y - cylHalf) / 0.25f
+                y < -cylHalf -> (y + cylHalf) / 0.25f
+                else -> 0f
+            }
+            for (j in 0..slices) {
+                val u = j.toFloat() / slices
+                val theta = u * 2f * PI.toFloat()
+                val cx = cos(theta)
+                val cz = sin(theta)
+                val nx = cx * (1f - kotlin.math.abs(nyCap) * 0.5f)
+                val nz = cz * (1f - kotlin.math.abs(nyCap) * 0.5f)
+                val nLen = sqrt(nx * nx + nyCap * nyCap + nz * nz).coerceAtLeast(0.0001f)
+                b.addVertex(cx * rad, y, cz * rad, nx / nLen, nyCap / nLen, nz / nLen, u, v, -cz, 0f, cx)
+            }
+        }
+        val stride = slices + 1
+        for (rIdx in 0 until rings.size - 1) {
+            for (j in 0 until slices) {
+                val a = rIdx * stride + j
+                val c = a + stride
+                b.addTri(a, c, a + 1)
+                b.addTri(a + 1, c, c + 1)
+            }
+        }
+        return b.build(false)
+    }
+
+    /**
+     * Revolved lathe surface from profile points [(radius, y), ...], front/Z scale factor optionally elliptical.
+     */
+    fun createLathe(profile: List<Pair<Float, Float>>, slices: Int = 22, zSquash: Float = 1.0f): Mesh {
+        val b = Builder()
+        val count = profile.size
+        for (i in 0 until count) {
+            val (r, y) = profile[i]
+            val prev = profile[(i - 1).coerceAtLeast(0)]
+            val next = profile[(i + 1).coerceAtMost(count - 1)]
+            val dr = next.first - prev.first
+            val dy = next.second - prev.second
+            // Outward normal in radial plane
+            val nr = dy
+            val ny = -dr
+            val v = i.toFloat() / (count - 1).coerceAtLeast(1)
+            for (j in 0..slices) {
+                val u = j.toFloat() / slices
+                val theta = u * 2f * PI.toFloat()
+                val ct = cos(theta)
+                val st = sin(theta)
+                val nx = ct * nr
+                val nz = st * nr / zSquash
+                val len = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(0.0001f)
+                b.addVertex(
+                    ct * r, y, st * r * zSquash,
+                    nx / len, ny / len, nz / len,
+                    u, v, -st, 0f, ct
+                )
+            }
+        }
+        val stride = slices + 1
+        for (i in 0 until count - 1) {
+            for (j in 0 until slices) {
+                val a = i * stride + j
+                val c = a + stride
+                b.addTri(a, a + 1, c)
+                b.addTri(a + 1, c + 1, c)
+            }
+        }
+        return b.build(false)
+    }
+
+    /**
+     * Sculpted crescent wing feather blade along +X.
+     */
+    fun createWingBladeMesh(): Mesh {
+        val b = Builder()
+        val steps = 8
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val x = t
+            val chord = sin(t * PI.toFloat()).coerceAtLeast(0.08f) * 0.42f * (1f - t * 0.3f)
+            val sweepZ = -t * t * 0.35f
+            val thick = 0.045f * (1f - t * 0.65f)
+            // 4 points around airfoil ring: leading top, trailing top, trailing bot, leading bot
+            b.addVertex(x, thick, sweepZ + chord, 0f, 1f, 0f, t, 0f, 1f, 0f, 0f)
+            b.addVertex(x, thick * 0.4f, sweepZ - chord, 0f, 0.8f, -0.5f, t, 0.33f, 1f, 0f, 0f)
+            b.addVertex(x, -thick * 0.4f, sweepZ - chord, 0f, -0.8f, -0.5f, t, 0.66f, 1f, 0f, 0f)
+            b.addVertex(x, -thick, sweepZ + chord, 0f, -1f, 0f, t, 1f, 1f, 0f, 0f)
+        }
+        for (i in 0 until steps) {
+            val base = i * 4
+            val next = (i + 1) * 4
+            for (k in 0 until 4) {
+                val k1 = (k + 1) % 4
+                b.addTri(base + k, next + k, base + k1)
+                b.addTri(base + k1, next + k, next + k1)
+            }
+        }
+        return b.build(false)
+    }
+
+    /**
+     * Toothed mechanical saw / gear blade in XY plane.
+     */
+    fun createGearBladeMesh(teeth: Int = 12): Mesh {
+        val b = Builder()
+        val halfThick = 0.06f
+        val innerR = 0.34f
+        val outerR = 0.50f
+        val segs = teeth * 2
+        val frontCenter = b.addVertex(0f, 0f, halfThick, 0f, 0f, 1f, 0.5f, 0.5f, 1f, 0f, 0f)
+        val backCenter = b.addVertex(0f, 0f, -halfThick, 0f, 0f, -1f, 0.5f, 0.5f, 1f, 0f, 0f)
+        val ringFront = IntArray(segs + 1)
+        val ringBack = IntArray(segs + 1)
+        for (i in 0..segs) {
+            val a = i.toFloat() / segs * 2f * PI.toFloat()
+            val r = if (i % 2 == 0) outerR else innerR
+            val x = cos(a) * r
+            val y = sin(a) * r
+            ringFront[i] = b.addVertex(x, y, halfThick, 0f, 0f, 1f, x + 0.5f, y + 0.5f, 1f, 0f, 0f)
+            ringBack[i] = b.addVertex(x, y, -halfThick, 0f, 0f, -1f, x + 0.5f, y + 0.5f, 1f, 0f, 0f)
+        }
+        for (i in 0 until segs) {
+            b.addTri(frontCenter, ringFront[i], ringFront[i + 1])
+            b.addTri(backCenter, ringBack[i + 1], ringBack[i])
+            b.addTri(ringFront[i], ringBack[i], ringFront[i + 1])
+            b.addTri(ringFront[i + 1], ringBack[i], ringBack[i + 1])
+        }
+        return b.build(false)
+    }
+
     fun createCylinder(rTop: Float = 0.5f, rBottom: Float = 0.5f, height: Float = 1f, slices: Int = 16, instanced: Boolean = false): Mesh {
         val b = Builder()
         val halfH = height * 0.5f
@@ -117,7 +265,6 @@ object MeshBuilder {
             b.addTri(a, a + 1, c)
             b.addTri(a + 1, c + 1, c)
         }
-        // Caps
         val topCenter = b.addVertex(0f, halfH, 0f, 0f, 1f, 0f, 0.5f, 0.5f, 1f, 0f, 0f)
         val botCenter = b.addVertex(0f, -halfH, 0f, 0f, -1f, 0f, 0.5f, 0.5f, 1f, 0f, 0f)
         for (j in 0 until slices) {
@@ -174,12 +321,8 @@ object MeshBuilder {
         return b.build(false)
     }
 
-    /**
-     * 3D contoured track cross-section with beveled shoulders, raised curbs, and depth!
-     */
     fun createContouredTrackSegment(length: Float = 24f): Mesh {
         val b = Builder()
-        // Cross section X points & Y elevations:
         val xs = floatArrayOf(-5.6f, -4.65f, -4.35f, -4.10f, 4.10f, 4.35f, 4.65f, 5.6f)
         val ys = floatArrayOf(-1.6f, -0.05f, 0.32f, 0.0f, 0.0f, 0.32f, -0.05f, -1.6f)
         val zSteps = 8
@@ -194,13 +337,11 @@ object MeshBuilder {
                 when (xi) {
                     0 -> { nx = -0.7f; ny = 0.7f }
                     1 -> { nx = -0.35f; ny = 0.93f }
-                    2 -> { nx = 0f; ny = 1f }
-                    3, 4 -> { nx = 0f; ny = 1f }
-                    5 -> { nx = 0f; ny = 1f }
+                    2, 3, 4, 5 -> { nx = 0f; ny = 1f }
                     6 -> { nx = 0.35f; ny = 0.93f }
                     else -> { nx = 0.7f; ny = 0.7f }
                 }
-                b.addVertex(x, y, z, nx, ny, 0f, xi.toFloat() / (xs.size - 1), v, 1f, 0f, 0f)
+                b.addVertex(x, y, z, nx, ny, 0f, (x + 5.6f) / 11.2f, v, 1f, 0f, 0f)
             }
         }
         val cols = xs.size
@@ -215,9 +356,6 @@ object MeshBuilder {
         return b.build(false)
     }
 
-    /**
-     * Contoured 3D terrain ridge/canyon side mesh with organic vertex relief.
-     */
     fun createTerrainRidge(instanced: Boolean = true): Mesh {
         val b = Builder()
         val gx = 6
@@ -244,10 +382,6 @@ object MeshBuilder {
             }
         }
         return b.build(instanced)
-    }
-
-    fun createSkyCube(): Mesh {
-        return createBox(false)
     }
 
     fun createQuad(): Mesh {

@@ -9,19 +9,23 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import com.example.game.GameFeedbackListener
+import com.example.game.model.ArenaStyle
 import com.example.game.model.BossType
 import com.example.game.model.ItemType
 import com.example.game.model.WeaponType
+import com.example.game.model.WorldId
 import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.sin
 
 class SoundEngine(context: Context) : GameFeedbackListener {
+    @Volatile var bgmEnabled = true
     @Volatile var bgmVolume = 0.65f
     @Volatile var sfxVolume = 0.85f
     @Volatile var vibrationEnabled = true
     @Volatile var inCombat = false
     @Volatile var paused = false
+    @Volatile var activeWorld = WorldId.NEON_CYBER_CITY
 
     private val appContext = context.applicationContext
     private var running = false
@@ -123,17 +127,18 @@ class SoundEngine(context: Context) : GameFeedbackListener {
                 var lSum = 0f
                 var rSum = 0f
 
-                // Dynamic Procedural Synth BGM
-                if (bgmVolume > 0.01f) {
-                    val beatRate = if (inCombat) 4.2 else 2.8
+                // Dynamic Procedural Synth BGM (gated by bgmEnabled toggle)
+                if (bgmEnabled && bgmVolume > 0.01f) {
+                    val isEthereal = activeWorld.arenaStyle == ArenaStyle.GODDESS_TEMPLE
+                    val beatRate = if (inCombat) 4.2 else if (isEthereal) 2.2 else 2.8
                     val step = (bgmTime * beatRate).toInt()
                     val stepFrac = ((bgmTime * beatRate) - step).toFloat()
-                    val bFreq = bassNotes[step % bassNotes.size]
+                    val bFreq = bassNotes[step % bassNotes.size] * (if (isEthereal) 1.122f else 1.0f)
                     val bassEnv = (1f - stepFrac).coerceIn(0f, 1f)
-                    val bass = sin(2.0 * PI * bFreq * bgmTime).toFloat() * bassEnv * 0.20f
+                    val bass = sin(2.0 * PI * bFreq * bgmTime).toFloat() * bassEnv * (if (isEthereal) 0.14f else 0.20f)
 
-                    val lFreq = leadNotes[(step / 2) % leadNotes.size] * (if (inCombat) 1.25f else 1f)
-                    val lead = sin(2.0 * PI * lFreq * bgmTime).toFloat() * (if (inCombat) 0.11f else 0.06f)
+                    val lFreq = leadNotes[(step / 2) % leadNotes.size] * (if (inCombat) 1.25f else 1f) * (if (isEthereal) 1.122f else 1f)
+                    val lead = sin(2.0 * PI * lFreq * bgmTime).toFloat() * (if (inCombat) 0.11f else 0.07f)
 
                     val bgmSample = (bass + lead) * bgmVolume
                     lSum += bgmSample
@@ -241,5 +246,9 @@ class SoundEngine(context: Context) : GameFeedbackListener {
 
     override fun onInCombatChanged(inCombat: Boolean) {
         this.inCombat = inCombat
+    }
+
+    override fun onWorldChanged(world: WorldId) {
+        this.activeWorld = world
     }
 }

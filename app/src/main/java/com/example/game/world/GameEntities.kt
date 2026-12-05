@@ -1,56 +1,82 @@
 package com.example.game.world
 
+import com.example.game.model.BossAttackKind
 import com.example.game.model.BossType
 import com.example.game.model.EnemyType
 import com.example.game.model.ItemType
 
 enum class ObstacleKind {
-    LOW_BARRIER,      // Jump over
-    HIGH_BEAM,        // Slide under
-    LASER_GATE,       // Shifts or needs dash/lane dodge
-    MOVING_BLOCK,     // Moves horizontally across lanes
-    FALLING_ROCK,     // Drops from sky with shadow telegraph
-    FLOOR_TRAP,       // Glowing spike/plasma pad on floor
-    RAMP,             // Launch ramp to upper/secret parkour tier
-    MOVING_PLATFORM,  // Elevated platform moving left/right
-    WALL_RUN_PANEL,   // Glowing outer wall panel for wall running
-    ZIPLINE_RAIL,     // Overhead glowing energy rail
-    GRAPPLE_ANCHOR    // Floating grapple ring over hazard/chasm
+    // 14 Core 3D Obstacles
+    MECHANICAL_GATE,      // Giant sliding/opening gate across lane(s)
+    INDUSTRIAL_CONTAINER, // Heavy armored cargo container (jump or dodge)
+    ROBOTIC_CRUSHER,      // Vertical slamming hydraulic press
+    HYDRAULIC_HAMMER,     // Swinging overhead hammer pendulum
+    ROTATING_BLADES,      // Spinning saw blade assembly
+    LASER_GATE,           // Vertical laser barrier
+    ENERGY_BARRIER,       // High beam (slide under!)
+    FALLING_STRUCTURE,    // Falling metal truss / rock with ground warning ring
+    COLLAPSING_BRIDGE,    // Fracturing floor trap that drops away
+    MECHANICAL_PILLAR,    // Towering industrial pillar
+    ARMORED_WRECKAGE,     // Destructible shattered mech hull
+    FLOATING_CRYSTAL,     // Rotating hazardous crystal spire
+    ENERGY_RING,          // Giant rotating plasma ring hazard
+    SECURITY_TURRET,      // Animated turret that locks and fires
+
+    // Parkour Traversal Elements
+    RAMP,
+    MOVING_PLATFORM,
+    WALL_RUN_PANEL,
+    ZIPLINE_RAIL,
+    GRAPPLE_ANCHOR;
+
+    companion object {
+        // Legacy aliases for test/code clarity
+        val LOW_BARRIER = INDUSTRIAL_CONTAINER
+        val HIGH_BEAM = ENERGY_BARRIER
+        val MOVING_BLOCK = MECHANICAL_GATE
+        val FALLING_ROCK = FALLING_STRUCTURE
+        val FLOOR_TRAP = COLLAPSING_BRIDGE
+    }
 }
 
 class ObstacleEntity {
     var active = false
-    var kind = ObstacleKind.LOW_BARRIER
-    var x = 0f
-    var y = 0f
-    var z = 0f
-    var width = 1.3f
-    var height = 1.1f
-    var depth = 1.0f
+    var kind = ObstacleKind.INDUSTRIAL_CONTAINER
+    var branchIndex = 1 // 0=Left split, 1=Center, 2=Right split
+    var x = 0f          // local lane X relative to branch centerline
+    var y = 0f          // local height above track surface
+    var z = 0f          // spline distance s along track
+    var width = 1.4f
+    var height = 1.2f
+    var depth = 1.1f
     var vx = 0f
     var vy = 0f
     var baseX = 0f
     var phase = 0f
     var destructible = false
-    var hp = 40f
+    var hp = 50f
+    var turretCooldown = 1.4f
+    var collapseTriggered = false
 }
 
 class CollectibleEntity {
     var active = false
     var type = ItemType.GOLDEN_ORB
+    var branchIndex = 1
     var x = 0f
-    var y = 0.8f
-    var z = 0f
+    var y = 0.85f
+    var z = 0f // spline distance s
     var spin = 0f
     var bobPhase = 0f
 }
 
 class EnemyEntity {
     var active = false
-    var type = EnemyType.SMALL_ROBOT
+    var type = EnemyType.COMBAT_DRONE
+    var branchIndex = 1
     var x = 0f
     var y = 0f
-    var z = 0f
+    var z = 0f // spline distance s
     var vx = 0f
     var hp = 50f
     var maxHp = 50f
@@ -59,22 +85,29 @@ class EnemyEntity {
     var freezeTimer = 0f
     var hitFlash = 0f
     var animPhase = 0f
+    var turnYaw = 0f
+    var deathTimer = 0f
+    var isDying = false
 }
 
 class BossEntity {
     var active = false
-    var type = BossType.TITAN_ROBOT
+    var type = BossType.TITAN_MECHA
     var x = 0f
     var y = 0f
-    var z = 0f
-    var hp = 1000f
-    var maxHp = 1000f
+    var z = 0f // spline distance s
+    var hp = 1550f
+    var maxHp = 1550f
     var phase = 1
+    var introTimer = 0f
     var attackCooldown = 2.0f
-    var activeAttack = 0 // 0=idle/move, 1=sweep laser, 2=meteor barrage, 3=plasma volley
+    var activeAttack = 0
+    var attackKind = BossAttackKind.NONE
     var attackTimer = 0f
     var targetLaneX = 0f
-    var weakPointExposed = false
+    var shockwaveRadius = 0f
+    var weakPointExposed = true
+    var armorStage = 0 // 0=full, 1=outer shoulder/torso detached, 2=core exposed
     var hitFlash = 0f
     var animTime = 0f
     var defeatSlowMoDone = false
@@ -85,7 +118,7 @@ class ProjectileEntity {
     var fromPlayer = true
     var x = 0f
     var y = 0f
-    var z = 0f
+    var z = 0f // spline distance s (or world when homing)
     var vx = 0f
     var vy = 0f
     var vz = 0f
@@ -95,6 +128,9 @@ class ProjectileEntity {
     var isFreeze = false
     var isChain = false
     var isBeam = false
+    var isMissile = false
+    var isCrit = false
+    var homingBoss = false
     var life = 2.0f
     var r = 0f
     var g = 0.95f
@@ -133,10 +169,10 @@ class PointLightEntity {
 
 class SceneryProp {
     var active = false
-    var kind = 0 // 0=pillar/tree, 1=crystal/spire, 2=arch/building, 3=ridge
+    var kind = 0 // 0=building/factory, 1=crystal/spire, 2=sky-pillar/waterfall/arch, 3=girder/ridge
     var x = 0f
     var y = 0f
-    var z = 0f
+    var z = 0f // spline distance s
     var sx = 1f
     var sy = 1f
     var sz = 1f

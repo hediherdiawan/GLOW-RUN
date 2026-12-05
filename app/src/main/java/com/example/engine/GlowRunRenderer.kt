@@ -5,15 +5,17 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.example.game.GameWorld
+import com.example.game.model.ArenaStyle
 import com.example.game.model.GraphicsConfig
 import com.example.game.model.GraphicsPreset
 import com.example.game.model.TimeOfDay
 import com.example.game.model.WorldId
-import com.example.game.world.ObstacleKind
+import com.example.game.world.TrackSegmentKind
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 class GlowRunRenderer(
     private val appContext: Context,
@@ -47,16 +49,19 @@ class GlowRunRenderer(
     private lateinit var boxInstMesh: Mesh
     private lateinit var sphereMesh: Mesh
     private lateinit var sphereInstMesh: Mesh
+    private lateinit var capsuleMesh: Mesh
     private lateinit var cylinderMesh: Mesh
     private lateinit var cylinderInstMesh: Mesh
     private lateinit var coneMesh: Mesh
     private lateinit var coneInstMesh: Mesh
     private lateinit var torusMesh: Mesh
-    private lateinit var trackMesh: Mesh
+    private lateinit var wingMesh: Mesh
+    private lateinit var gearMesh: Mesh
+    private lateinit var dynamicTrackMesh: DynamicTrackMesh
     private lateinit var ridgeInstMesh: Mesh
     private lateinit var quadMesh: Mesh
-    private lateinit var particleQuadMesh: Mesh
     private lateinit var charRenderer: CharacterMeshRenderer
+    private lateinit var bossAndEnemyRenderer: BossAndEnemyRenderer
 
     // FBOs
     private var shadowFbo = 0
@@ -86,6 +91,7 @@ class GlowRunRenderer(
     private val lightProjMat = FloatArray(16)
     private val lightSpaceMat = FloatArray(16)
     private val modelMat = FloatArray(16)
+    private val frameMat = FloatArray(16)
 
     // Instanced batch arrays (max 128 per batch * 20 floats)
     private val instPropsA = FloatArray(128 * 20)
@@ -131,18 +137,23 @@ class GlowRunRenderer(
         boxInstMesh = MeshBuilder.createBox(true)
         sphereMesh = MeshBuilder.createSphere(14, 20, false)
         sphereInstMesh = MeshBuilder.createSphere(10, 14, true)
+        capsuleMesh = MeshBuilder.createCapsule(6, 18)
         cylinderMesh = MeshBuilder.createCylinder(0.5f, 0.5f, 1f, 16, false)
         cylinderInstMesh = MeshBuilder.createCylinder(0.5f, 0.5f, 1f, 12, true)
         coneMesh = MeshBuilder.createCone(0.5f, 1f, 12, false)
         coneInstMesh = MeshBuilder.createCone(0.5f, 1f, 10, true)
         torusMesh = MeshBuilder.createTorus(0.45f, 0.12f, 22, 10)
-        trackMesh = MeshBuilder.createContouredTrackSegment(GameWorld.TRACK_CHUNK_LEN)
+        wingMesh = MeshBuilder.createWingBladeMesh()
+        gearMesh = MeshBuilder.createGearBladeMesh()
+        dynamicTrackMesh = DynamicTrackMesh().also { it.initGl() }
         ridgeInstMesh = MeshBuilder.createTerrainRidge(true)
         quadMesh = MeshBuilder.createQuad()
-        particleQuadMesh = MeshBuilder.createBillboardQuad()
         setupParticleVao()
 
         charRenderer = CharacterMeshRenderer(boxMesh, sphereMesh, cylinderMesh, coneMesh, torusMesh)
+        bossAndEnemyRenderer = BossAndEnemyRenderer(
+            boxMesh, sphereMesh, capsuleMesh, cylinderMesh, coneMesh, torusMesh, wingMesh, gearMesh
+        )
         val pipGlb = GlbAssetLoader.loadCompressedBase64Asset(appContext, "models/pip.glb.gz.b64")
         charRenderer.setPipGlbModel(pipGlb)
         lastFrameNs = System.nanoTime()
@@ -249,7 +260,6 @@ class GlowRunRenderer(
         GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_RENDERBUFFER, hdrDepthRb)
         GLES30.glDrawBuffers(2, intArrayOf(GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_COLOR_ATTACHMENT1), 0)
 
-        // Fallback check if RGBA16F incomplete
         if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE && useFloatFbo) {
             useFloatFbo = false
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -319,11 +329,11 @@ class GlowRunRenderer(
             onFpsAndSnapshot(currentFps)
         }
 
-        // Compute dynamic lighting & time of day
+        // Dynamic lighting & time of day
         val w = gameWorld.world
         val tod = gameWorld.timeOfDay
         val cyclePhase = if (tod == TimeOfDay.AUTO_CYCLE) {
-            (gameWorld.worldTime * 0.045f)
+            gameWorld.worldTime * 0.045f
         } else {
             when (tod) {
                 TimeOfDay.MORNING -> 0.4f
@@ -343,57 +353,91 @@ class GlowRunRenderer(
             (0.82f + nightFactor * 0.35f) + flash * 2.1f
         )
         val ambientSky = floatArrayOf(
-            w.skyHorizon[0] * (0.32f - nightFactor * 0.10f) + 0.055f,
-            w.skyHorizon[1] * (0.32f - nightFactor * 0.10f) + 0.060f,
-            w.skyHorizon[2] * (0.34f - nightFactor * 0.08f) + 0.085f
+            w.skyHorizon[0] * (0.34f - nightFactor * 0.10f) + 0.065f,
+            w.skyHorizon[1] * (0.34f - nightFactor * 0.10f) + 0.070f,
+            w.skyHorizon[2] * (0.36f - nightFactor * 0.08f) + 0.095f
         )
 
-        // Camera setup (cinematic 3rd-person or Hub orbit)
-        val camX: Float
-        val camY: Float
-        val camZ: Float
+        // Update Dynamic 3D Spline Track Geometry
+        val lodDist = graphicsConfig.lodDistance.coerceIn(70f, 170f)
+        dynamicTrackMesh.updateForPlayer(gameWorld.trackSpline, gameWorld.playerZ, lodDist)
+
+        // Camera setup following 3D spline tangent, bank & boss intro framing
+        var camX: Float
+        var camY: Float
+        var camZ: Float
         val lookX: Float
         val lookY: Float
         val lookZ: Float
+        var camUpX = 0f
+        var camUpY = 1f
+        var camUpZ = 0f
+
+        val splineFrame = gameWorld.trackSpline.sample(gameWorld.playerZ, gameWorld.activeBranchIndex)
         if (gameWorld.isHubPreview) {
             val orbit = gameWorld.worldTime * 0.45f
-            camX = sin(orbit) * 3.1f
-            camY = 1.65f
-            camZ = gameWorld.playerZ + cos(orbit) * 3.4f
-            lookX = 0f; lookY = 1.0f; lookZ = gameWorld.playerZ
+            camX = splineFrame.x + sin(orbit) * 3.1f
+            camY = splineFrame.y + 1.65f
+            camZ = splineFrame.z + cos(orbit) * 3.4f
+            lookX = splineFrame.x
+            lookY = splineFrame.y + 1.0f
+            lookZ = splineFrame.z
         } else {
             val speedFovBoost = ((gameWorld.forwardSpeed - 16f) * 0.45f).coerceIn(0f, 12f)
-            camX = gameWorld.playerX * 0.76f
-            camY = gameWorld.playerY + 3.15f + (if (gameWorld.slideTimer > 0f) -0.4f else 0f)
-            camZ = gameWorld.playerZ - 6.8f - speedFovBoost * 0.08f
-            lookX = gameWorld.playerX * 0.85f
-            lookY = gameWorld.playerY + 1.25f
-            lookZ = gameWorld.playerZ + 12f
+            val bossIntroActive = gameWorld.boss.active && gameWorld.boss.introTimer > 0f
+            val camBack = (if (bossIntroActive) 9.4f else 6.8f) + speedFovBoost * 0.08f
+            val camHeight = (if (bossIntroActive) 4.45f else 3.15f) + (if (gameWorld.slideTimer > 0f) -0.35f else 0f)
+            val lateralCam = gameWorld.playerX * 0.74f
+
+            camX = splineFrame.x + splineFrame.rightX * lateralCam + splineFrame.upX * (gameWorld.playerY + camHeight) - splineFrame.fwdX * camBack
+            camY = splineFrame.y + splineFrame.rightY * lateralCam + splineFrame.upY * (gameWorld.playerY + camHeight) - splineFrame.fwdY * camBack
+            camZ = splineFrame.z + splineFrame.rightZ * lateralCam + splineFrame.upZ * (gameWorld.playerY + camHeight) - splineFrame.fwdZ * camBack
+
+            val lookAheadDist = if (bossIntroActive) 24f else 14f
+            val lookF = gameWorld.trackSpline.sample(gameWorld.playerZ + lookAheadDist, gameWorld.activeBranchIndex)
+            val lookLateral = gameWorld.playerX * 0.85f
+            val lookHeight = if (bossIntroActive) gameWorld.playerY + 2.8f else gameWorld.playerY + 1.25f
+            lookX = lookF.x + lookF.rightX * lookLateral + lookF.upX * lookHeight
+            lookY = lookF.y + lookF.rightY * lookLateral + lookF.upY * lookHeight
+            lookZ = lookF.z + lookF.rightZ * lookLateral + lookF.upZ * lookHeight
+
+            val blendUpX = splineFrame.upX * 0.42f
+            val blendUpY = splineFrame.upY * 0.42f + 0.58f
+            val blendUpZ = splineFrame.upZ * 0.42f
+            val uLen = sqrt(blendUpX * blendUpX + blendUpY * blendUpY + blendUpZ * blendUpZ).coerceAtLeast(0.001f)
+            camUpX = blendUpX / uLen
+            camUpY = blendUpY / uLen
+            camUpZ = blendUpZ / uLen
+
+            if (gameWorld.cameraShake > 0.01f) {
+                val amp = gameWorld.cameraShake * 0.26f
+                camX += sin(gameWorld.worldTime * 48f) * amp
+                camY += cos(gameWorld.worldTime * 61f) * amp * 0.7f
+            }
         }
 
         val fov = if (gameWorld.isHubPreview) 48f else (60f + ((gameWorld.forwardSpeed - 16f) * 0.55f).coerceIn(0f, 14f))
-        Matrix.perspectiveM(projMat, 0, fov, screenW.toFloat() / screenH.toFloat(), 0.2f, 180f)
-        Matrix.setLookAtM(viewMat, 0, camX, camY, camZ, lookX, lookY, lookZ, 0f, 1f, 0f)
+        Matrix.perspectiveM(projMat, 0, fov, screenW.toFloat() / screenH.toFloat(), 0.2f, 220f)
+        Matrix.setLookAtM(viewMat, 0, camX, camY, camZ, lookX, lookY, lookZ, camUpX, camUpY, camUpZ)
         Matrix.multiplyMM(viewProjMat, 0, projMat, 0, viewMat, 0)
 
         System.arraycopy(viewMat, 0, viewNoTransMat, 0, 16)
         viewNoTransMat[12] = 0f; viewNoTransMat[13] = 0f; viewNoTransMat[14] = 0f
         Matrix.multiplyMM(viewProjNoTransMat, 0, projMat, 0, viewNoTransMat, 0)
 
-        // Light Space Matrix for Shadow Mapping
-        val focusZ = gameWorld.playerZ + 18f
+        // Light Space Matrix centered around spline ahead of player
+        val focusWp = gameWorld.trackSpline.toWorldPos(gameWorld.playerZ + 18f, gameWorld.playerX, gameWorld.playerY, gameWorld.activeBranchIndex)
         Matrix.setLookAtM(
             lightViewMat, 0,
-            gameWorld.playerX + sunDir[0] * 32f, sunDir[1] * 36f, focusZ + sunDir[2] * 32f,
-            gameWorld.playerX, 0f, focusZ,
+            focusWp[0] + sunDir[0] * 34f, focusWp[1] + sunDir[1] * 38f, focusWp[2] + sunDir[2] * 34f,
+            focusWp[0], focusWp[1], focusWp[2],
             0f, 1f, 0f
         )
-        Matrix.orthoM(lightProjMat, 0, -24f, 24f, -24f, 24f, 2f, 95f)
+        Matrix.orthoM(lightProjMat, 0, -28f, 28f, -28f, 28f, 2f, 105f)
         Matrix.multiplyMM(lightSpaceMat, 0, lightProjMat, 0, lightViewMat, 0)
 
-        // Prepare Instanced Batches (frustum-culled ahead/behind camera)
         val minZ = gameWorld.playerZ - 16f
-        val maxZ = gameWorld.playerZ + 130f
+        val maxZ = gameWorld.playerZ + lodDist
         val (propACount, propBCount, ridgeCount) = buildSceneryBatches(w, minZ, maxZ)
         val collectibleCount = buildCollectibleBatch(minZ, maxZ)
 
@@ -407,8 +451,10 @@ class GlowRunRenderer(
             shadowProg.use()
             shadowProg.setMat4("uLightSpaceMatrix", lightSpaceMat)
             charRenderer.drawPlayer(gameWorld, shadowProg, true)
-            drawObstaclesAndActors(shadowProg, isShadow = true)
-            if (gameWorld.boss.active) charRenderer.drawBoss(gameWorld.boss, shadowProg, true)
+            drawObstaclesAndActors(shadowProg, isShadow = true, maxS = maxZ)
+            if (gameWorld.boss.active) {
+                bossAndEnemyRenderer.drawBoss(gameWorld.boss, gameWorld.trackSpline, shadowProg, true)
+            }
 
             if (propACount > 0 || propBCount > 0) {
                 shadowInstProg.use()
@@ -425,59 +471,49 @@ class GlowRunRenderer(
         GLES30.glClearColor(w.fogColor[0] * 0.78f, w.fogColor[1] * 0.78f, w.fogColor[2] * 0.78f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        // Bind shadow map on unit 0
         if (shadowRes > 0 && shadowTex != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowTex)
         }
 
-        // Setup active dynamic point lights (plus glowing character/boss aura light)
         val numLights = gatherPointLights()
 
-        // 2a. Render PBR Non-Instanced Geometry (Track, Player, Obstacles, Enemies, Boss, Projectiles)
+        // 2a. Render PBR Non-Instanced Geometry (Dynamic Spline Track, Supports, Arena Landmarks, Player, Obstacles, Enemies, Boss, Projectiles)
         pbrProg.use()
         bindSceneLightingUniforms(pbrProg, w, camX, camY, camZ, sunDir, sunColor, ambientSky, numLights)
+        pbrProg.setInt("uHasAlbedoMap", 0)
+        pbrProg.setInt("uHasNormalMap", 0)
 
-        // 3D Contoured Track Chunks
-        for (cz in gameWorld.trackChunkZs) {
-            Matrix.setIdentityM(modelMat, 0)
-            Matrix.translateM(modelMat, 0, 0f, 0f, cz)
-            pbrProg.setMat4("uModel", modelMat)
-            pbrProg.setVec3("uAlbedo", w.trackColor)
-            pbrProg.setFloat("uMetallic", w.metallic)
-            pbrProg.setFloat("uRoughness", w.roughness)
-            pbrProg.setVec3("uEmissive", w.accentGlow)
-            pbrProg.setFloat("uEmissiveStrength", 0.78f)
-            pbrProg.setInt("uMaterialMode", 1)
-            pbrProg.setVec4("uColorTint", 1f, 1f, 1f, 1f)
-            trackMesh.draw()
-        }
+        // Dynamic 3D Spline Track Mesh (already in world coordinates)
+        Matrix.setIdentityM(modelMat, 0)
+        pbrProg.setMat4("uModel", modelMat)
+        pbrProg.setVec3("uAlbedo", w.trackColor)
+        pbrProg.setFloat("uMetallic", w.metallic)
+        pbrProg.setFloat("uRoughness", w.roughness)
+        pbrProg.setVec3("uEmissive", w.accentGlow)
+        pbrProg.setFloat("uEmissiveStrength", 0.74f)
+        pbrProg.setInt("uMaterialMode", 1)
+        pbrProg.setVec4("uColorTint", 1f, 1f, 1f, 1f)
+        dynamicTrackMesh.draw()
+
+        // Track Support Pylons (Elevated Bridges / Spirals) & Dedicated Arena Landmarks
+        drawTrackSupportsAndArenaLandmarks(pbrProg, w, minZ, maxZ)
 
         charRenderer.drawPlayer(gameWorld, pbrProg, false)
-        drawObstaclesAndActors(pbrProg, isShadow = false)
+        drawObstaclesAndActors(pbrProg, isShadow = false, maxS = maxZ)
         if (gameWorld.boss.active) {
-            charRenderer.drawBoss(gameWorld.boss, pbrProg, false)
-            // Boss sweeping laser beam visual!
-            if (gameWorld.boss.activeAttack == 1 && gameWorld.boss.attackTimer < 1.3f) {
-                Matrix.setIdentityM(modelMat, 0)
-                Matrix.translateM(modelMat, 0, gameWorld.boss.x, 1.0f, gameWorld.boss.z - 18f)
-                Matrix.scaleM(modelMat, 0, 0.55f, 0.55f, 36f)
-                pbrProg.setMat4("uModel", modelMat)
-                pbrProg.setVec3("uAlbedo", floatArrayOf(1f, 1f, 1f))
-                pbrProg.setVec3("uEmissive", gameWorld.boss.type.glowColor)
-                pbrProg.setFloat("uEmissiveStrength", 3.2f)
-                pbrProg.setInt("uMaterialMode", 2)
-                boxMesh.draw()
-            }
+            bossAndEnemyRenderer.drawBoss(gameWorld.boss, gameWorld.trackSpline, pbrProg, false)
         }
 
         // 2b. Render Instanced Scenery, Terrain Ridges & Collectibles
         pbrInstProg.use()
         bindSceneLightingUniforms(pbrInstProg, w, camX, camY, camZ, sunDir, sunColor, ambientSky, numLights)
+        pbrInstProg.setInt("uHasAlbedoMap", 0)
+        pbrInstProg.setInt("uHasNormalMap", 0)
 
         if (ridgeCount > 0) {
             pbrInstProg.setVec3("uAlbedo", w.groundColor)
-            pbrInstProg.setFloat("uMetallic", 0.12f)
+            pbrInstProg.setFloat("uMetallic", 0.14f)
             pbrInstProg.setFloat("uRoughness", 0.78f)
             pbrInstProg.setVec3("uEmissive", w.accentGlow)
             pbrInstProg.setFloat("uEmissiveStrength", 0.08f)
@@ -485,11 +521,11 @@ class GlowRunRenderer(
             ridgeInstMesh.drawInstanced(instRidges, ridgeCount)
         }
         if (propACount > 0) {
-            pbrInstProg.setVec3("uAlbedo", floatArrayOf(0.85f, 0.88f, 0.96f))
+            pbrInstProg.setVec3("uAlbedo", floatArrayOf(0.84f, 0.87f, 0.94f))
             pbrInstProg.setFloat("uMetallic", w.metallic)
-            pbrInstProg.setFloat("uRoughness", 0.35f)
+            pbrInstProg.setFloat("uRoughness", 0.34f)
             pbrInstProg.setVec3("uEmissive", w.accentGlow)
-            pbrInstProg.setFloat("uEmissiveStrength", 0.34f)
+            pbrInstProg.setFloat("uEmissiveStrength", 0.32f)
             pbrInstProg.setInt("uMaterialMode", 0)
             boxInstMesh.drawInstanced(instPropsA, propACount)
         }
@@ -498,7 +534,7 @@ class GlowRunRenderer(
             pbrInstProg.setFloat("uMetallic", 0.45f)
             pbrInstProg.setFloat("uRoughness", 0.18f)
             pbrInstProg.setVec3("uEmissive", w.accentGlow)
-            pbrInstProg.setFloat("uEmissiveStrength", 0.68f)
+            pbrInstProg.setFloat("uEmissiveStrength", 0.64f)
             pbrInstProg.setInt("uMaterialMode", 2)
             coneInstMesh.drawInstanced(instPropsB, propBCount)
         }
@@ -507,7 +543,7 @@ class GlowRunRenderer(
             pbrInstProg.setFloat("uMetallic", 0.85f)
             pbrInstProg.setFloat("uRoughness", 0.14f)
             pbrInstProg.setVec3("uEmissive", w.accentGlow)
-            pbrInstProg.setFloat("uEmissiveStrength", 0.76f)
+            pbrInstProg.setFloat("uEmissiveStrength", 0.74f)
             pbrInstProg.setInt("uMaterialMode", 2)
             sphereInstMesh.drawInstanced(instCollectibles, collectibleCount)
         }
@@ -552,7 +588,7 @@ class GlowRunRenderer(
             }
         }
 
-        // PASS 4: FINAL COMPOSITE (GOD RAYS + MOTION BLUR + DOF + ACES TONE MAPPING)
+        // PASS 4: FINAL COMPOSITE
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, screenW, screenH)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -565,7 +601,6 @@ class GlowRunRenderer(
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomSourceTex)
         compositeProg.setInt("uBloomTex", 1)
 
-        // Project Sun Direction to Screen UV for God Rays & Lens Flare
         val sunClip = FloatArray(4)
         Matrix.multiplyMV(sunClip, 0, viewProjNoTransMat, 0, floatArrayOf(sunDir[0], sunDir[1], sunDir[2], 1f), 0)
         val sunVisible = if (sunClip[3] > 0.01f) 1f else 0f
@@ -603,7 +638,7 @@ class GlowRunRenderer(
         prog.setVec3("uSunColor", sunColor)
         prog.setVec3("uAmbientSky", ambientSky)
         prog.setVec3("uFogColor", w.fogColor)
-        prog.setFloat("uFogDensity", 0.0058f)
+        prog.setFloat("uFogDensity", 0.0052f)
         prog.setVec3("uSkyHorizon", w.skyHorizon)
         prog.setVec3("uSkyTop", w.skyTop)
         prog.setFloat("uTime", gameWorld.worldTime)
@@ -622,9 +657,11 @@ class GlowRunRenderer(
     private fun gatherPointLights(): Int {
         val maxLights = graphicsConfig.maxDynamicLights.coerceIn(1, 8)
         var count = 0
-        // Player subtle weapon/aura light
         val wc = gameWorld.currentWeapon.color
-        lightPosArr[0] = gameWorld.playerX; lightPosArr[1] = gameWorld.playerY + 1.4f; lightPosArr[2] = gameWorld.playerZ + 1.0f
+        val pPos = gameWorld.trackSpline.toWorldPos(
+            gameWorld.playerZ + 1.0f, gameWorld.playerX, gameWorld.playerY + 1.4f, gameWorld.activeBranchIndex
+        )
+        lightPosArr[0] = pPos[0]; lightPosArr[1] = pPos[1]; lightPosArr[2] = pPos[2]
         lightColArr[0] = wc[0]; lightColArr[1] = wc[1]; lightColArr[2] = wc[2]
         lightIntArr[0] = 2.2f
         count++
@@ -643,67 +680,192 @@ class GlowRunRenderer(
         return count
     }
 
-    private fun drawObstaclesAndActors(shader: ShaderProgram, isShadow: Boolean) {
+    private fun drawTrackSupportsAndArenaLandmarks(pbrProg: ShaderProgram, w: WorldId, minS: Float, maxS: Float) {
+        pbrProg.setInt("uHasAlbedoMap", 0)
+        pbrProg.setInt("uHasNormalMap", 0)
+        pbrProg.setInt("uMaterialMode", 0)
+        pbrProg.setVec4("uColorTint", 1f, 1f, 1f, 1f)
+
+        val step = 18f
+        var s = (kotlin.math.floor(minS.coerceAtLeast(0f) / step) * step).coerceAtLeast(0f)
+        while (s <= maxS) {
+            val f = gameWorld.trackSpline.sample(s, 1)
+            // Elevated Sky Bridge support struts & under-deck glowing thrusters
+            if (f.isElevated) {
+                for (side in floatArrayOf(-4.5f, 4.5f)) {
+                    gameWorld.trackSpline.buildFrameMatrix(frameMat, s, side, -5.0f, 1)
+                    Matrix.scaleM(frameMat, 0, 0.72f, 10.0f, 0.72f)
+                    pbrProg.setMat4("uModel", frameMat)
+                    pbrProg.setVec3("uAlbedo", floatArrayOf(0.26f, 0.30f, 0.38f))
+                    pbrProg.setFloat("uMetallic", 0.85f)
+                    pbrProg.setFloat("uRoughness", 0.24f)
+                    pbrProg.setVec3("uEmissive", w.accentGlow)
+                    pbrProg.setFloat("uEmissiveStrength", 0.45f)
+                    cylinderMesh.draw()
+                }
+                gameWorld.trackSpline.buildFrameMatrix(frameMat, s, 0f, -0.65f, 1)
+                Matrix.scaleM(frameMat, 0, 2.2f, 0.45f, 2.2f)
+                pbrProg.setMat4("uModel", frameMat)
+                pbrProg.setVec3("uAlbedo", floatArrayOf(0.8f, 0.9f, 1f))
+                pbrProg.setFloat("uMetallic", 0.4f)
+                pbrProg.setFloat("uRoughness", 0.15f)
+                pbrProg.setVec3("uEmissive", w.accentGlow)
+                pbrProg.setFloat("uEmissiveStrength", 1.8f)
+                torusMesh.draw()
+            }
+
+            // Dedicated Biome & Boss Arena Landmarks every 36 units (or denser during boss encounter)
+            if ((s.toInt() % 36 == 0) || (gameWorld.boss.active && s.toInt() % 18 == 0)) {
+                val style = if (gameWorld.boss.active) gameWorld.boss.type.arenaStyle else w.arenaStyle
+                when (style) {
+                    ArenaStyle.GODDESS_TEMPLE -> {
+                        // Marble sky temple pillars + golden capitals + floating islands & light gate arches
+                        for (side in floatArrayOf(-6.8f, 6.8f)) {
+                            gameWorld.trackSpline.buildFrameMatrix(frameMat, s, side, 4.2f, 1)
+                            Matrix.scaleM(frameMat, 0, 1.05f, 8.4f, 1.05f)
+                            pbrProg.setMat4("uModel", frameMat)
+                            pbrProg.setVec3("uAlbedo", floatArrayOf(0.95f, 0.94f, 0.90f))
+                            pbrProg.setFloat("uMetallic", 0.18f)
+                            pbrProg.setFloat("uRoughness", 0.28f)
+                            pbrProg.setVec3("uEmissive", w.accentGlow)
+                            pbrProg.setFloat("uEmissiveStrength", 0.22f)
+                            cylinderMesh.draw()
+
+                            // Glowing Sky Waterfall Ribbon behind temple pillars
+                            gameWorld.trackSpline.buildFrameMatrix(frameMat, s + 6f, side * 2.1f, 3.5f, 1)
+                            Matrix.scaleM(frameMat, 0, 1.8f, 14f, 0.4f)
+                            pbrProg.setMat4("uModel", frameMat)
+                            pbrProg.setVec3("uAlbedo", floatArrayOf(0.55f, 0.92f, 1f))
+                            pbrProg.setFloat("uMetallic", 0.1f)
+                            pbrProg.setFloat("uRoughness", 0.1f)
+                            pbrProg.setVec3("uEmissive", floatArrayOf(0.35f, 0.88f, 1f))
+                            pbrProg.setFloat("uEmissiveStrength", 1.35f)
+                            boxMesh.draw()
+                        }
+                        // Floating Sky Island
+                        val sideSign = if ((s.toInt() / 18) % 2 == 0) 1f else -1f
+                        val floatY = 6.5f + sin(gameWorld.worldTime * 0.9f + s * 0.1f) * 0.8f
+                        gameWorld.trackSpline.buildFrameMatrix(frameMat, s + 9f, sideSign * 17f, floatY, 1)
+                        Matrix.rotateM(frameMat, 0, 180f, 1f, 0f, 0f)
+                        Matrix.scaleM(frameMat, 0, 7.5f, 5.5f, 7.5f)
+                        pbrProg.setMat4("uModel", frameMat)
+                        pbrProg.setVec3("uAlbedo", floatArrayOf(0.68f, 0.72f, 0.80f))
+                        pbrProg.setFloat("uMetallic", 0.2f)
+                        pbrProg.setFloat("uRoughness", 0.55f)
+                        pbrProg.setVec3("uEmissive", w.accentGlow)
+                        pbrProg.setFloat("uEmissiveStrength", 0.25f)
+                        coneMesh.draw()
+
+                        // Celestial Light Gate Arch over track
+                        if (s.toInt() % 72 == 0) {
+                            gameWorld.trackSpline.buildFrameMatrix(frameMat, s, 0f, 3.2f, 1)
+                            Matrix.rotateM(frameMat, 0, 90f, 1f, 0f, 0f)
+                            Matrix.scaleM(frameMat, 0, 13.5f, 13.5f, 1.4f)
+                            pbrProg.setMat4("uModel", frameMat)
+                            pbrProg.setVec3("uAlbedo", floatArrayOf(0.98f, 0.84f, 0.34f))
+                            pbrProg.setFloat("uMetallic", 0.88f)
+                            pbrProg.setFloat("uRoughness", 0.15f)
+                            pbrProg.setVec3("uEmissive", floatArrayOf(1f, 0.85f, 0.35f))
+                            pbrProg.setFloat("uEmissiveStrength", 1.25f)
+                            torusMesh.draw()
+                        }
+                    }
+                    ArenaStyle.MECHA_CITY -> {
+                        // Steel industrial gantry trusses & warning beacons flanking the mecha arena
+                        for (side in floatArrayOf(-6.6f, 6.6f)) {
+                            gameWorld.trackSpline.buildFrameMatrix(frameMat, s, side, 4.8f, 1)
+                            Matrix.scaleM(frameMat, 0, 0.9f, 9.6f, 0.9f)
+                            pbrProg.setMat4("uModel", frameMat)
+                            pbrProg.setVec3("uAlbedo", floatArrayOf(0.20f, 0.24f, 0.30f))
+                            pbrProg.setFloat("uMetallic", 0.88f)
+                            pbrProg.setFloat("uRoughness", 0.28f)
+                            pbrProg.setVec3("uEmissive", w.accentGlow)
+                            pbrProg.setFloat("uEmissiveStrength", 0.3f)
+                            boxMesh.draw()
+
+                            // Blinking hazard beacon on top of gantry
+                            val blink = if (sin(gameWorld.worldTime * 6f + s) > 0f) 2.2f else 0.3f
+                            gameWorld.trackSpline.buildFrameMatrix(frameMat, s, side, 9.9f, 1)
+                            Matrix.scaleM(frameMat, 0, 0.65f, 0.65f, 0.65f)
+                            pbrProg.setMat4("uModel", frameMat)
+                            pbrProg.setVec3("uAlbedo", floatArrayOf(1f, 0.28f, 0.14f))
+                            pbrProg.setFloat("uMetallic", 0.2f)
+                            pbrProg.setFloat("uRoughness", 0.15f)
+                            pbrProg.setVec3("uEmissive", floatArrayOf(1f, 0.24f, 0.12f))
+                            pbrProg.setFloat("uEmissiveStrength", blink)
+                            sphereMesh.draw()
+                        }
+                    }
+                    ArenaStyle.CRYSTAL_SANCTUM, ArenaStyle.INFERNO_CORE -> {
+                        for (side in floatArrayOf(-7.5f, 7.5f)) {
+                            gameWorld.trackSpline.buildFrameMatrix(frameMat, s, side, 4.0f, 1)
+                            Matrix.rotateM(frameMat, 0, if (side < 0) -14f else 14f, 0f, 0f, 1f)
+                            Matrix.scaleM(frameMat, 0, 2.4f, 9.0f, 2.4f)
+                            pbrProg.setMat4("uModel", frameMat)
+                            pbrProg.setVec3("uAlbedo", w.accentGlow)
+                            pbrProg.setFloat("uMetallic", 0.45f)
+                            pbrProg.setFloat("uRoughness", 0.18f)
+                            pbrProg.setVec3("uEmissive", w.accentGlow)
+                            pbrProg.setFloat("uEmissiveStrength", 0.95f)
+                            coneMesh.draw()
+                        }
+                    }
+                }
+            }
+
+            // Triple Split Route portal indicator pylon when entering split
+            if (f.kind == TrackSegmentKind.SPLIT_ROUTE && f.splitOffset in 0.4f..1.5f) {
+                gameWorld.trackSpline.buildFrameMatrix(frameMat, s, 0f, 2.8f, 1)
+                Matrix.rotateM(frameMat, 0, 90f, 1f, 0f, 0f)
+                Matrix.scaleM(frameMat, 0, 10.5f, 10.5f, 0.9f)
+                pbrProg.setMat4("uModel", frameMat)
+                pbrProg.setVec3("uAlbedo", floatArrayOf(0.2f, 0.95f, 1f))
+                pbrProg.setFloat("uMetallic", 0.6f)
+                pbrProg.setFloat("uRoughness", 0.15f)
+                pbrProg.setVec3("uEmissive", floatArrayOf(0.15f, 0.95f, 1f))
+                pbrProg.setFloat("uEmissiveStrength", 1.5f)
+                torusMesh.draw()
+            }
+
+            s += step
+        }
+    }
+
+    private fun drawObstaclesAndActors(shader: ShaderProgram, isShadow: Boolean, maxS: Float) {
         val minZ = gameWorld.playerZ - 14f
-        val maxZ = gameWorld.playerZ + 125f
 
         for (obs in gameWorld.obstacles) {
-            if (!obs.active || obs.z < minZ || obs.z > maxZ) continue
-            Matrix.setIdentityM(modelMat, 0)
-            Matrix.translateM(modelMat, 0, obs.x, obs.y + obs.height * 0.5f, obs.z)
-            if (obs.kind == ObstacleKind.RAMP) Matrix.rotateM(modelMat, 0, -18f, 1f, 0f, 0f)
-            if (obs.kind == ObstacleKind.GRAPPLE_ANCHOR) Matrix.rotateM(modelMat, 0, gameWorld.worldTime * 120f, 0f, 0f, 1f)
-            Matrix.scaleM(modelMat, 0, obs.width, obs.height, obs.depth)
-            shader.setMat4("uModel", modelMat)
-            if (!isShadow) {
-                val (albedo, emissive, str) = when (obs.kind) {
-                    ObstacleKind.LOW_BARRIER, ObstacleKind.MOVING_BLOCK ->
-                        Triple(floatArrayOf(0.85f, 0.24f, 0.28f), floatArrayOf(1f, 0.3f, 0.2f), 0.7f)
-                    ObstacleKind.HIGH_BEAM, ObstacleKind.LASER_GATE ->
-                        Triple(floatArrayOf(1f, 0.2f, 0.5f), floatArrayOf(1f, 0.15f, 0.45f), 2.1f)
-                    ObstacleKind.FLOOR_TRAP ->
-                        Triple(floatArrayOf(0.95f, 0.4f, 0.1f), floatArrayOf(1f, 0.35f, 0.05f), 1.8f)
-                    ObstacleKind.RAMP, ObstacleKind.MOVING_PLATFORM, ObstacleKind.WALL_RUN_PANEL, ObstacleKind.ZIPLINE_RAIL, ObstacleKind.GRAPPLE_ANCHOR ->
-                        Triple(floatArrayOf(0.2f, 0.88f, 1f), floatArrayOf(0.0f, 0.95f, 1f), 1.4f)
-                    ObstacleKind.FALLING_ROCK ->
-                        Triple(floatArrayOf(0.55f, 0.28f, 0.20f), floatArrayOf(1f, 0.42f, 0.10f), 1.1f)
-                }
-                shader.setVec3("uAlbedo", albedo)
-                shader.setFloat("uMetallic", 0.55f)
-                shader.setFloat("uRoughness", 0.25f)
-                shader.setVec3("uEmissive", emissive)
-                shader.setFloat("uEmissiveStrength", str)
-                shader.setInt("uMaterialMode", 2)
-                shader.setVec4("uColorTint", 1f, 1f, 1f, 1f)
-            }
-            when (obs.kind) {
-                ObstacleKind.GRAPPLE_ANCHOR -> torusMesh.draw()
-                ObstacleKind.FALLING_ROCK -> sphereMesh.draw()
-                else -> boxMesh.draw()
-            }
+            if (!obs.active || obs.z < minZ || obs.z > maxS) continue
+            bossAndEnemyRenderer.drawObstacle(obs, gameWorld.trackSpline, gameWorld.worldTime, shader, isShadow)
         }
 
         for (e in gameWorld.enemies) {
-            if (!e.active || e.z < minZ || e.z > maxZ) continue
-            charRenderer.drawEnemy(e, shader, isShadow)
+            if (!e.active || e.z < minZ || e.z > maxS) continue
+            bossAndEnemyRenderer.drawEnemy(e, gameWorld.trackSpline, shader, isShadow)
         }
 
         if (!isShadow) {
+            shader.setInt("uHasAlbedoMap", 0)
+            shader.setInt("uHasNormalMap", 0)
             for (p in gameWorld.projectiles) {
-                if (!p.active || p.z < minZ || p.z > maxZ) continue
-                Matrix.setIdentityM(modelMat, 0)
-                Matrix.translateM(modelMat, 0, p.x, p.y, p.z)
-                val zLen = if (p.isBeam) 3.4f else 1.15f
-                Matrix.scaleM(modelMat, 0, p.radius, p.radius, zLen)
+                if (!p.active || p.z < minZ || p.z > maxS) continue
+                gameWorld.trackSpline.buildFrameMatrix(modelMat, p.z, p.x, p.y, gameWorld.activeBranchIndex)
+                val zLen = if (p.isBeam) 3.4f else if (p.isMissile) 1.55f else 1.15f
+                if (p.isMissile) {
+                    Matrix.rotateM(modelMat, 0, 90f, 1f, 0f, 0f)
+                    Matrix.scaleM(modelMat, 0, p.radius * 1.1f, zLen, p.radius * 1.1f)
+                } else {
+                    Matrix.scaleM(modelMat, 0, p.radius, p.radius, zLen)
+                }
                 shader.setMat4("uModel", modelMat)
                 shader.setVec3("uAlbedo", floatArrayOf(1f, 1f, 1f))
-                shader.setFloat("uMetallic", 0.1f)
+                shader.setFloat("uMetallic", 0.15f)
                 shader.setFloat("uRoughness", 0.1f)
-                shader.setVec3("uEmissive", floatArrayOf(p.r, p.g, p.b))
-                shader.setFloat("uEmissiveStrength", 3.4f)
+                shader.setVec3("uEmissive", if (p.isCrit) floatArrayOf(1f, 0.92f, 0.35f) else floatArrayOf(p.r, p.g, p.b))
+                shader.setFloat("uEmissiveStrength", if (p.isCrit) 3.8f else 3.2f)
                 shader.setInt("uMaterialMode", 2)
                 shader.setVec4("uColorTint", 1f, 1f, 1f, 1f)
-                sphereMesh.draw()
+                if (p.isMissile) capsuleMesh.draw() else sphereMesh.draw()
             }
         }
     }
@@ -714,14 +876,14 @@ class GlowRunRenderer(
         var countR = 0
         val tmp = FloatArray(16)
 
-        // Terrain ridges along both sides of track
-        for (cz in gameWorld.trackChunkZs) {
-            if (cz < minZ - 20f || cz > maxZ + 20f) continue
+        val step = 20f
+        var cz = (kotlin.math.floor(minZ.coerceAtLeast(0f) / step) * step).coerceAtLeast(0f)
+        while (cz <= maxZ) {
             for (side in floatArrayOf(-1f, 1f)) {
                 if (countR >= 64) break
-                Matrix.setIdentityM(tmp, 0)
-                Matrix.translateM(tmp, 0, side * 14.5f, -1.2f, cz)
-                Matrix.scaleM(tmp, 0, 9.5f, 5.5f + (if (w == WorldId.CRYSTAL_CAVE || w == WorldId.VOLCANIC_WORLD) 3.5f else 0f), 13.0f)
+                gameWorld.trackSpline.buildFrameMatrix(tmp, cz, side * 15.5f, -1.5f, 1)
+                val ridgeH = 5.5f + if (w == WorldId.CRYSTAL_VALLEY || w == WorldId.VOLCANIC_ARENA) 3.5f else 0f
+                Matrix.scaleM(tmp, 0, 9.5f, ridgeH, 13.0f)
                 System.arraycopy(tmp, 0, instRidges, countR * 20, 16)
                 instRidges[countR * 20 + 16] = 1f
                 instRidges[countR * 20 + 17] = 1f
@@ -729,21 +891,20 @@ class GlowRunRenderer(
                 instRidges[countR * 20 + 19] = 1f
                 countR++
             }
+            cz += step
         }
 
-        // Stylized World Props (Buildings, Trees, Crystals, Obelisks, Ice Spires)
         for (prop in gameWorld.sceneryProps) {
             if (!prop.active || prop.z < minZ || prop.z > maxZ) continue
-            Matrix.setIdentityM(tmp, 0)
-            Matrix.translateM(tmp, 0, prop.x, prop.y + prop.sy * 0.5f, prop.z)
+            gameWorld.trackSpline.buildFrameMatrix(tmp, prop.z, prop.x, prop.y + prop.sy * 0.5f, 1)
             Matrix.rotateM(tmp, 0, Math.toDegrees(prop.rotY.toDouble()).toFloat(), 0f, 1f, 0f)
             Matrix.scaleM(tmp, 0, prop.sx, prop.sy, prop.sz)
-            val useCone = (prop.kind == 1) || w == WorldId.CRYSTAL_CAVE || w == WorldId.FROZEN_KINGDOM || w == WorldId.VOLCANIC_WORLD
+            val useCone = (prop.kind == 1) || w == WorldId.CRYSTAL_VALLEY || w == WorldId.FROZEN_MOUNTAIN || w == WorldId.VOLCANIC_ARENA
             if (!useCone && countA < 128) {
                 System.arraycopy(tmp, 0, instPropsA, countA * 20, 16)
-                instPropsA[countA * 20 + 16] = 0.75f + prop.r * 0.3f
-                instPropsA[countA * 20 + 17] = 0.75f + prop.g * 0.3f
-                instPropsA[countA * 20 + 18] = 0.75f + prop.b * 0.3f
+                instPropsA[countA * 20 + 16] = 0.72f + prop.r * 0.28f
+                instPropsA[countA * 20 + 17] = 0.72f + prop.g * 0.28f
+                instPropsA[countA * 20 + 18] = 0.72f + prop.b * 0.28f
                 instPropsA[countA * 20 + 19] = 1f
                 countA++
             } else if (countB < 128) {
@@ -764,10 +925,9 @@ class GlowRunRenderer(
         for (c in gameWorld.collectibles) {
             if (!c.active || c.z < minZ || c.z > maxZ || count >= 96) continue
             val bobY = c.y + sin(c.bobPhase) * 0.16f
-            Matrix.setIdentityM(tmp, 0)
-            Matrix.translateM(tmp, 0, c.x, bobY, c.z)
+            gameWorld.trackSpline.buildFrameMatrix(tmp, c.z, c.x, bobY, c.branchIndex)
             Matrix.rotateM(tmp, 0, Math.toDegrees(c.spin.toDouble()).toFloat(), 0f, 1f, 0f)
-            val s = if (c.type.isRecovery || c.type.name.contains("CORE")) 0.68f else 0.50f
+            val s = if (c.type.isRecovery || c.type.name.contains("CORE") || c.type.name.contains("RELIC")) 0.70f else 0.50f
             Matrix.scaleM(tmp, 0, s, s, s)
             System.arraycopy(tmp, 0, instCollectibles, count * 20, 16)
             instCollectibles[count * 20 + 16] = c.type.color[0]
@@ -809,7 +969,6 @@ class GlowRunRenderer(
 
         particleProg.use()
         particleProg.setMat4("uViewProj", viewProjMat)
-        // Camera right & up vectors from view matrix rows
         particleProg.setVec3("uCamRight", view[0], view[4], view[8])
         particleProg.setVec3("uCamUp", view[1], view[5], view[9])
 

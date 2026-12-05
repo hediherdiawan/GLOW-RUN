@@ -504,7 +504,7 @@ fun WorldsModesScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(16.dp)
     ) {
-        ScreenHeader("8 REALMS & 8 GAME MODES", "Time of Day: ${settings.timeOfDay.displayName}", onBack)
+        ScreenHeader("10 REALMS & 8 GAME MODES", "Time of Day: ${settings.timeOfDay.displayName}", onBack)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TimeOfDay.entries.forEach { tod ->
@@ -649,6 +649,7 @@ fun SettingsScreen(
     onUpdateGraphics: ((com.example.game.model.GraphicsConfig) -> com.example.game.model.GraphicsConfig) -> Unit,
     onUpdateControls: ((com.example.game.model.ControlSettings) -> com.example.game.model.ControlSettings) -> Unit,
     onUpdateAudio: (Float, Float) -> Unit,
+    onToggleBgm: (Boolean) -> Unit,
     onUpdateAi: ((com.example.game.model.AiSettings) -> com.example.game.model.AiSettings) -> Unit,
     onBack: () -> Unit
 ) {
@@ -703,6 +704,9 @@ fun SettingsScreen(
                 ToggleRow("Sky Reflections", g.reflections) { on -> onUpdateGraphics { it.copy(reflections = on) } }
                 ToggleRow("Motion Blur", g.motionBlur) { on -> onUpdateGraphics { it.copy(motionBlur = on) } }
                 ToggleRow("Depth of Field", g.depthOfField) { on -> onUpdateGraphics { it.copy(depthOfField = on) } }
+                SliderRow("LOD Render Distance (${g.lodDistance.toInt()}m)", g.lodDistance, 70f..170f) { v ->
+                    onUpdateGraphics { it.copy(lodDistance = v) }
+                }
                 ToggleRow("60 FPS Target (Off = 30 FPS)", g.fpsLimit >= 60) { on ->
                     onUpdateGraphics { it.copy(fpsLimit = if (on) 60 else 30) }
                 }
@@ -718,6 +722,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("AUDIO & CONTROLS", style = MaterialTheme.typography.titleLarge, color = PlasmaAmber)
+                ToggleRow("BGM Music Enabled", settings.bgmEnabled) { on -> onToggleBgm(on) }
                 SliderRow("BGM Volume (${(settings.bgmVolume * 100).toInt()}%)", settings.bgmVolume, 0f..1f) { v ->
                     onUpdateAudio(v, settings.sfxVolume)
                 }

@@ -9,19 +9,27 @@ import com.example.game.input.ScreenHorizontalDirection
 import com.example.game.input.ScreenVerticalDirection
 import com.example.game.model.AiSettings
 import com.example.game.model.AiState
+import com.example.game.model.BossAttackKind
+import com.example.game.model.BossType
+import com.example.game.model.EnemyTier
+import com.example.game.model.EnemyType
 import com.example.game.model.ItemType
 import com.example.game.model.TimeOfDay
 import com.example.game.model.WeaponType
+import com.example.game.model.WorldId
 import com.example.game.world.BossEntity
 import com.example.game.world.CollectibleEntity
 import com.example.game.world.EnemyEntity
 import com.example.game.world.ObstacleEntity
 import com.example.game.world.ObstacleKind
 import com.example.game.world.ProjectileEntity
+import com.example.game.world.TrackSegmentKind
+import com.example.game.world.TrackSpline
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 class GlowRunEngineTest {
 
@@ -34,13 +42,63 @@ class GlowRunEngineTest {
         assertEquals(RunnerVerticalAction.SLIDE, RunnerInputMapper.verticalAction(ScreenVerticalDirection.DOWN))
     }
 
+    @Test
+    fun `dynamic 3d track spline maintains continuity and split route branches`() {
+        val spline = TrackSpline()
+        spline.ensureGeneratedUpTo(600f)
+
+        val f0 = spline.sample(1f, 1)
+        assertTrue(f0.rightX > 0.9f)
+
+        var foundCurve = false
+        var foundSplit = false
+        var prev = spline.sample(0f, 1)
+        var s = 2f
+        while (s <= 560f) {
+            val cur = spline.sample(s, 1)
+            val dx = cur.x - prev.x
+            val dy = cur.y - prev.y
+            val dz = cur.z - prev.z
+            val stepLen = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+            assertTrue("Spline step must remain smooth and continuous", stepLen in 1.7f..2.3f)
+            if (cur.kind == TrackSegmentKind.CURVE_LEFT || cur.kind == TrackSegmentKind.SPIRAL_UP) {
+                foundCurve = true
+            }
+            if (cur.kind == TrackSegmentKind.SPLIT_ROUTE && cur.splitOffset > 1.5f) {
+                foundSplit = true
+                val left = spline.sample(s, 0)
+                val center = spline.sample(s, 1)
+                val right = spline.sample(s, 2)
+                val leftDist = kotlin.math.hypot(left.x - center.x, left.z - center.z)
+                val rightDist = kotlin.math.hypot(right.x - center.x, right.z - center.z)
+                assertTrue(leftDist > 1.4f)
+                assertTrue(rightDist > 1.4f)
+            }
+            prev = cur
+            s += 2f
+        }
+        assertTrue("Spline should produce curved/spiral segments", foundCurve)
+        assertTrue("Spline should produce triple split route branches", foundSplit)
+    }
+
+    @Test
+    fun `catalog contains 10 stages, 17 enemy tiers, and legacy world save compatibility`() {
+        assertEquals(10, WorldId.entries.size)
+        assertEquals(17, EnemyType.entries.size)
+        assertEquals(6, EnemyType.entries.count { it.tier == EnemyTier.LIGHT })
+        assertEquals(6, EnemyType.entries.count { it.tier == EnemyTier.HEAVY })
+        assertEquals(5, EnemyType.entries.count { it.tier == EnemyTier.ELITE })
+        assertEquals(WorldId.NEON_CYBER_CITY, WorldId.fromSavedName("FUTURE_CITY"))
+        assertEquals(WorldId.SKY_TEMPLE, WorldId.fromSavedName("SKY_ISLAND"))
+        assertEquals(WorldId.DIVINE_DIMENSION, WorldId.fromSavedName("COSMIC_ARENA"))
+    }
 
     @Test
     fun `ai autopilot avoids imminent lane hazard and picks safe lane`() {
         val ai = AiAutopilotEngine()
         val obs = ObstacleEntity().apply {
             active = true
-            kind = ObstacleKind.LASER_GATE
+            kind = ObstacleKind.ROTATING_BLADES
             x = 0f
             y = 0f
             z = 10f
@@ -98,6 +156,116 @@ class GlowRunEngineTest {
     }
 
     @Test
+    fun `ai autopilot locks onto boss weak point and jumps shockwaves`() {
+        val ai = AiAutopilotEngine()
+        val bossExposed = BossEntity().apply {
+            active = true
+            type = BossType.TITAN_MECHA
+            x = 1.6f
+            y = 0f
+            z = 34f
+            hp = 900f
+            maxHp = 1550f
+            weakPointExposed = true
+            attackKind = BossAttackKind.NONE
+        }
+        val lockDec = ai.evaluate(
+            dt = 0.016f,
+            settings = AiSettings(secretUnlocked = true, active = true, fullAutopilot = true, autoAimAndShoot = true),
+            manualOverrideActive = false,
+            playerX = 0f, playerY = 0f, playerZ = 0f, playerVelY = 0f,
+            forwardSpeed = 16f, isGrounded = true, isSliding = false, canDoubleJump = true,
+            dashCooldown = 0f, skillCharge = 0f,
+            hp = 100f, maxHp = 100f, armor = 50f, maxArmor = 50f, activeShieldTime = 0f,
+            currentWeapon = WeaponType.PLASMA_BLASTER,
+            obstacles = emptyList(),
+            collectibles = emptyList(),
+            enemies = emptyList(),
+            projectiles = emptyList(),
+            boss = bossExposed,
+            victoryReached = false
+        )
+        assertEquals(AiState.LOCK_ON, lockDec.state)
+        assertTrue(lockDec.requestShoot)
+        assertTrue(lockDec.hasAimTarget)
+
+        val bossSlam = BossEntity().apply {
+            active = true
+            type = BossType.TITAN_MECHA
+            x = 1.6f
+            y = 0f
+            z = 34f
+            hp = 900f
+            maxHp = 1550f
+            weakPointExposed = true
+            attackKind = BossAttackKind.MECHA_GROUND_SLAM
+            attackTimer = 0.35f
+        }
+        val evadeDec = ai.evaluate(
+            dt = 0.016f,
+            settings = AiSettings(secretUnlocked = true, active = true, fullAutopilot = true, autoAimAndShoot = true),
+            manualOverrideActive = false,
+            playerX = 0f, playerY = 0f, playerZ = 0f, playerVelY = 0f,
+            forwardSpeed = 16f, isGrounded = true, isSliding = false, canDoubleJump = true,
+            dashCooldown = 0f, skillCharge = 0f,
+            hp = 100f, maxHp = 100f, armor = 50f, maxArmor = 50f, activeShieldTime = 0f,
+            currentWeapon = WeaponType.PLASMA_BLASTER,
+            obstacles = emptyList(),
+            collectibles = emptyList(),
+            enemies = emptyList(),
+            projectiles = emptyList(),
+            boss = bossSlam,
+            victoryReached = false
+        )
+        assertTrue(evadeDec.requestJump)
+        assertEquals(AiState.EVADE, evadeDec.state)
+    }
+
+    @Test
+    fun `ai autopilot selects secret left branch when recovering or right elite branch when healthy`() {
+        val ai = AiAutopilotEngine()
+        val recoveryDec = ai.evaluate(
+            dt = 0.016f,
+            settings = AiSettings(secretUnlocked = true, active = true, fullAutopilot = true, autoRecovery = true),
+            manualOverrideActive = false,
+            playerX = 0f, playerY = 0f, playerZ = 10f, playerVelY = 0f,
+            forwardSpeed = 16f, isGrounded = true, isSliding = false, canDoubleJump = true,
+            dashCooldown = 0f, skillCharge = 0f,
+            hp = 50f, maxHp = 100f, armor = 50f, maxArmor = 50f, activeShieldTime = 0f,
+            currentWeapon = WeaponType.PLASMA_BLASTER,
+            obstacles = emptyList(),
+            collectibles = emptyList(),
+            enemies = emptyList(),
+            projectiles = emptyList(),
+            boss = BossEntity(),
+            victoryReached = false,
+            upcomingSegment = TrackSegmentKind.SPLIT_ROUTE
+        )
+        assertEquals(AiState.SECRET_ROUTE, recoveryDec.state)
+        assertEquals(0, recoveryDec.desiredLaneIndex)
+
+        val healthyDec = AiAutopilotEngine().evaluate(
+            dt = 0.016f,
+            settings = AiSettings(secretUnlocked = true, active = true, fullAutopilot = true),
+            manualOverrideActive = false,
+            playerX = 0f, playerY = 0f, playerZ = 10f, playerVelY = 0f,
+            forwardSpeed = 16f, isGrounded = true, isSliding = false, canDoubleJump = true,
+            dashCooldown = 0f, skillCharge = 0f,
+            hp = 100f, maxHp = 100f, armor = 50f, maxArmor = 50f, activeShieldTime = 0f,
+            currentWeapon = WeaponType.PLASMA_BLASTER,
+            obstacles = emptyList(),
+            collectibles = emptyList(),
+            enemies = emptyList(),
+            projectiles = emptyList(),
+            boss = BossEntity(),
+            victoryReached = false,
+            upcomingSegment = TrackSegmentKind.SPLIT_ROUTE
+        )
+        assertEquals(AiState.SECRET_ROUTE, healthyDec.state)
+        assertEquals(4, healthyDec.desiredLaneIndex)
+    }
+
+    @Test
     fun `ai autopilot engages combat and aims at enemy`() {
         val ai = AiAutopilotEngine()
         val enemy = EnemyEntity().apply {
@@ -138,10 +306,10 @@ class GlowRunEngineTest {
             TimeOfDay.NOON,
             AiSettings(secretUnlocked = true, active = true, fullAutopilot = true)
         )
-        repeat(120) {
+        repeat(180) {
             world.step(0.016f)
         }
-        assertTrue(world.playerZ > 20f)
+        assertTrue(world.playerZ > 30f)
         assertTrue(world.score > 0L)
     }
 }

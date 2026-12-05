@@ -15,6 +15,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.game.input.RunnerInputMapper
+import com.example.game.input.ScreenHorizontalDirection
 import com.example.ui.AppScreen
 import com.example.ui.GameHudOverlay
 import com.example.ui.GameSurfaceView
@@ -81,6 +83,8 @@ class MainActivity : ComponentActivity() {
                             isPaused = isPaused,
                             logoTapCount = logoTaps,
                             secretPanelVisible = secretPanel,
+                            bgmEnabled = settings.bgmEnabled,
+                            onToggleBgm = { viewModel.setBgmEnabled(it) },
                             onMoveLane = { viewModel.gameWorld.moveLane(it, fromManual = true) },
                             onJump = { viewModel.gameWorld.jump(fromManual = true) },
                             onSlide = { viewModel.gameWorld.slide(fromManual = true) },
@@ -126,6 +130,7 @@ class MainActivity : ComponentActivity() {
                             onUpdateGraphics = { viewModel.updateGraphics(it) },
                             onUpdateControls = { viewModel.updateControls(it) },
                             onUpdateAudio = { bgm, sfx -> viewModel.updateAudio(bgm, sfx) },
+                            onToggleBgm = { viewModel.setBgmEnabled(it) },
                             onUpdateAi = { viewModel.updateAiSubSettings(it) },
                             onBack = { viewModel.navigate(AppScreen.HUB) }
                         )
@@ -151,8 +156,14 @@ class MainActivity : ComponentActivity() {
         val gw = viewModel.gameWorld
         if (viewModel.screen.value == AppScreen.PLAYING) {
             when (keyCode) {
-                KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_LEFT -> { gw.moveLane(-1, true); return true }
-                KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_DPAD_RIGHT -> { gw.moveLane(1, true); return true }
+                KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    gw.moveLane(RunnerInputMapper.laneDelta(ScreenHorizontalDirection.LEFT), true)
+                    return true
+                }
+                KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    gw.moveLane(RunnerInputMapper.laneDelta(ScreenHorizontalDirection.RIGHT), true)
+                    return true
+                }
                 KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_SPACE -> { gw.jump(true); return true }
                 KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_DPAD_DOWN -> { gw.slide(true); return true }
                 KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> { gw.dash(true); return true }
