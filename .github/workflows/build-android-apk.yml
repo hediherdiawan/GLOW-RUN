@@ -3,7 +3,7 @@ name: Glow Run Android APK Build
 on:
   push:
     branches:
-      - ci/android-apk-build
+      - main
   workflow_dispatch:
 
 permissions:
