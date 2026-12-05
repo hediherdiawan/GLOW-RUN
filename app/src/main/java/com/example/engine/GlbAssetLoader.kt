@@ -13,7 +13,7 @@ import java.util.zip.GZIPInputStream
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-private data class GlbPbrMaterial(
+internal data class GlbPbrMaterial(
     val baseColor: FloatArray = floatArrayOf(1f, 1f, 1f),
     val metallic: Float = 0.0f,
     val roughness: Float = 0.72f,
