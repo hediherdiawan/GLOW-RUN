@@ -289,7 +289,7 @@ void main() {
 
     // Hemisphere Ambient + Screen-Space Sky Reflection Approximation
     float hemi = N.y * 0.5 + 0.5;
-    vec3 ambient = mix(uAmbientSky * 0.32, uAmbientSky, hemi) * baseAlbedo;
+    vec3 ambient = mix(uAmbientSky * 0.24, uAmbientSky * 0.74, hemi) * baseAlbedo;
 
     if (uReflectionsEnabled == 1) {
         vec3 R = reflect(-V, N);
@@ -301,7 +301,7 @@ void main() {
 
     // Cinematic Rim Glow
     float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2);
-    vec3 rimLight = uSkyHorizon * rim * 0.28;
+    vec3 rimLight = uSkyHorizon * rim * 0.20;
 
     vec3 color = ambient + Lo + emissive + rimLight;
 
@@ -311,10 +311,10 @@ void main() {
     float fogAmount = 1.0 - exp(-viewDist * uFogDensity * (0.65 + 0.55 * heightFactor));
     if (uVolumetricEnabled == 1) {
         float sunScatter = pow(max(dot(normalize(vWorldPos - uCameraPos), L), 0.0), 6.0);
-        vec3 volFogColor = mix(uFogColor, uSunColor * 0.85, sunScatter * 0.45);
-        color = mix(color, volFogColor, clamp(fogAmount, 0.0, 0.92));
+        vec3 volFogColor = mix(uFogColor * 0.74, uSunColor * 0.62, sunScatter * 0.28);
+        color = mix(color, volFogColor, clamp(fogAmount * 0.88, 0.0, 0.72));
     } else {
-        color = mix(color, uFogColor, clamp(fogAmount * 0.85, 0.0, 0.88));
+        color = mix(color, uFogColor, clamp(fogAmount * 0.68, 0.0, 0.62));
     }
 
     float alpha = (uMaterialMode == 4) ? vInstTint.a : 1.0;
@@ -322,8 +322,8 @@ void main() {
 
     // Bright pass extraction for multi-pass HDR Bloom
     float brightness = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    vec3 bright = (brightness > 0.95) ? color * min((brightness - 0.95) * 1.4, 2.2) : vec3(0.0);
-    bright += emissive * 0.75;
+    vec3 bright = (brightness > 1.15) ? color * min((brightness - 1.15) * 1.10, 1.65) : vec3(0.0);
+    bright += emissive * 0.42;
     BrightColor = vec4(bright, 1.0);
 }
 """
@@ -383,12 +383,12 @@ void main() {
     // Sun / Portal Core Disc & Corona
     float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
     float sunDisc = smoothstep(0.9965, 0.9992, sunDot);
-    float sunHalo = pow(sunDot, 22.0) * 0.95 + pow(sunDot, 4.0) * 0.22;
-    vec3 sunContrib = uSunColor * (sunDisc * 4.2 + sunHalo);
+    float sunHalo = pow(sunDot, 22.0) * 0.72 + pow(sunDot, 4.0) * 0.16;
+    vec3 sunContrib = uSunColor * (sunDisc * 3.4 + sunHalo);
     sky += sunContrib;
 
     FragColor = vec4(sky, 1.0);
-    BrightColor = vec4(sunContrib * 0.85 + uAccentGlow * pow(ribbon, 3.0) * auroraMask * 0.45, 1.0);
+    BrightColor = vec4(sunContrib * 0.62 + uAccentGlow * pow(ribbon, 3.0) * auroraMask * 0.34, 1.0);
 }
 """
 
@@ -529,7 +529,7 @@ void main() {
     // Multi-pass HDR Bloom
     if (uBloomEnabled == 1) {
         vec3 bloom = texture(uBloomTex, uv).rgb;
-        hdr += bloom * 0.58;
+        hdr += bloom * 0.32;
     }
 
     // Screen-Space God Rays / Light Shafts + Lens Flare
@@ -546,7 +546,7 @@ void main() {
         }
         float sunDist = length(uv - uSunScreenPos);
         float flareGhost = smoothstep(0.18, 0.0, length(uv - (vec2(1.0) - uSunScreenPos))) * 0.22;
-        hdr += (shafts * 0.65 + uSunColor * flareGhost) * uSunVisible * smoothstep(1.3, 0.0, sunDist);
+        hdr += (shafts * 0.38 + uSunColor * flareGhost * 0.72) * uSunVisible * smoothstep(1.3, 0.0, sunDist);
     }
 
     // ACES Filmic Tone Mapping + Color Grading
