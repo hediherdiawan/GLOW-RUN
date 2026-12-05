@@ -96,22 +96,22 @@ class CharacterMeshRenderer(
             pipGlbModel?.draw(shader, mGlbRoot, isShadowPass)
 
             val headY = 1.34f + bob
-            drawPart(shader, sphereMesh, 0f, 0.76f + bob, 0.16f, 0.44f, 0.50f, 0.34f, 8f, 0f, 0f,
+            drawPart(shader, sphereMesh, 0f, 0.76f + bob, 0.50f, 0.43f, 0.48f, 0.075f, 8f, 0f, 0f,
                 sColor, 0.08f, 0.55f, sColor, 0f, isShadowPass)
-            drawPart(shader, sphereMesh, 0f, headY - 0.08f, 0.30f, 0.32f, 0.22f, 0.26f, 0f, 0f, 0f,
+            drawPart(shader, sphereMesh, 0f, headY - 0.08f, 0.75f, 0.32f, 0.22f, 0.16f, 0f, 0f, 0f,
                 sColor, 0.05f, 0.55f, sColor, 0f, isShadowPass)
-            drawPart(shader, sphereMesh, 0f, headY - 0.02f, 0.42f, 0.10f, 0.08f, 0.08f, 0f, 0f, 0f,
+            drawPart(shader, sphereMesh, 0f, headY - 0.02f, 0.93f, 0.10f, 0.08f, 0.07f, 0f, 0f, 0f,
                 floatArrayOf(0.08f, 0.08f, 0.12f), 0.2f, 0.2f, eyeColor, 0f, isShadowPass)
 
             for (side in floatArrayOf(-1f, 1f)) {
                 // Dark eye mask, glossy eye, pupil and catchlight.
-                drawPart(shader, sphereMesh, side * 0.255f, headY + 0.09f, 0.535f, 0.17f, 0.20f, 0.085f, 0f, 0f, 0f,
+                drawPart(shader, sphereMesh, side * 0.255f, headY + 0.09f, 0.70f, 0.17f, 0.20f, 0.085f, 0f, 0f, 0f,
                     floatArrayOf(0.075f, 0.035f, 0.025f), 0.05f, 0.42f, eyeColor, 0.08f, isShadowPass)
-                drawPart(shader, sphereMesh, side * 0.255f, headY + 0.06f, 0.605f, 0.105f, 0.125f, 0.055f, 0f, 0f, 0f,
+                drawPart(shader, sphereMesh, side * 0.255f, headY + 0.06f, 0.765f, 0.105f, 0.125f, 0.055f, 0f, 0f, 0f,
                     floatArrayOf(1f, 0.94f, 0.82f), 0f, 0.18f, eyeColor, 0.12f, isShadowPass)
-                drawPart(shader, sphereMesh, side * 0.235f, headY + 0.055f, 0.652f, 0.05f, 0.073f, 0.03f, 0f, 0f, 0f,
+                drawPart(shader, sphereMesh, side * 0.235f, headY + 0.055f, 0.82f, 0.05f, 0.073f, 0.03f, 0f, 0f, 0f,
                     floatArrayOf(0.035f, 0.045f, 0.075f), 0.12f, 0.12f, eyeColor, 0.08f, isShadowPass)
-                drawPart(shader, sphereMesh, side * 0.218f, headY + 0.095f, 0.676f, 0.022f, 0.029f, 0.014f, 0f, 0f, 0f,
+                drawPart(shader, sphereMesh, side * 0.218f, headY + 0.095f, 0.85f, 0.022f, 0.029f, 0.014f, 0f, 0f, 0f,
                     floatArrayOf(1f, 1f, 1f), 0f, 0.05f, floatArrayOf(1f, 1f, 1f), 1.1f, isShadowPass)
                 // Inner ear detail on top of the GLB outer ear.
                 drawPart(shader, sphereMesh, side * 0.40f, headY + 0.45f, 0.17f, 0.11f, 0.22f, 0.055f, 0f, 0f, 0f,
