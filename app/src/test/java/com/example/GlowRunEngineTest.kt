@@ -3,6 +3,10 @@ package com.example
 import com.example.data.PlayerProgress
 import com.example.game.GameWorld
 import com.example.game.ai.AiAutopilotEngine
+import com.example.game.input.RunnerInputMapper
+import com.example.game.input.RunnerVerticalAction
+import com.example.game.input.ScreenHorizontalDirection
+import com.example.game.input.ScreenVerticalDirection
 import com.example.game.model.AiSettings
 import com.example.game.model.AiState
 import com.example.game.model.ItemType
@@ -20,6 +24,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GlowRunEngineTest {
+
+    @Test
+    fun `screen controls map to visible player directions`() {
+        // Camera looks toward +Z, so positive world X is screen-left.
+        assertEquals(1, RunnerInputMapper.laneDelta(ScreenHorizontalDirection.LEFT))
+        assertEquals(-1, RunnerInputMapper.laneDelta(ScreenHorizontalDirection.RIGHT))
+        assertEquals(RunnerVerticalAction.JUMP, RunnerInputMapper.verticalAction(ScreenVerticalDirection.UP))
+        assertEquals(RunnerVerticalAction.SLIDE, RunnerInputMapper.verticalAction(ScreenVerticalDirection.DOWN))
+    }
+
 
     @Test
     fun `ai autopilot avoids imminent lane hazard and picks safe lane`() {
