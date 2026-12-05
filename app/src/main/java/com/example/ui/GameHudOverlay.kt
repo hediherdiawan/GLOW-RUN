@@ -388,11 +388,11 @@ fun GameHudOverlay(
                             size = btnSize,
                             color = ShieldAzure,
                             onClick = {
-                            when (RunnerInputMapper.verticalAction(ScreenVerticalDirection.DOWN)) {
-                                RunnerVerticalAction.JUMP -> onJump()
-                                RunnerVerticalAction.SLIDE -> onSlide()
+                                when (RunnerInputMapper.verticalAction(ScreenVerticalDirection.DOWN)) {
+                                    RunnerVerticalAction.JUMP -> onJump()
+                                    RunnerVerticalAction.SLIDE -> onSlide()
+                                }
                             }
-                        }
                         ) {
                             Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Slide", tint = FrostWhite)
                         }
