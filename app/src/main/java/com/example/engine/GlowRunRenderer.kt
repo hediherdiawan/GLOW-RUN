@@ -1,5 +1,6 @@
 package com.example.engine
 
+import android.content.Context
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -15,6 +16,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 class GlowRunRenderer(
+    private val appContext: Context,
     private val gameWorld: GameWorld,
     private val onFpsAndSnapshot: (Int) -> Unit
 ) : GLSurfaceView.Renderer {
@@ -141,6 +143,8 @@ class GlowRunRenderer(
         setupParticleVao()
 
         charRenderer = CharacterMeshRenderer(boxMesh, sphereMesh, cylinderMesh, coneMesh, torusMesh)
+        val pipGlb = GlbAssetLoader.loadCompressedBase64Asset(appContext, "models/pip.glb.gz.b64")
+        charRenderer.setPipGlbModel(pipGlb)
         lastFrameNs = System.nanoTime()
     }
 
@@ -339,9 +343,9 @@ class GlowRunRenderer(
             (0.82f + nightFactor * 0.35f) + flash * 2.1f
         )
         val ambientSky = floatArrayOf(
-            w.skyHorizon[0] * (0.45f - nightFactor * 0.15f) + 0.12f,
-            w.skyHorizon[1] * (0.45f - nightFactor * 0.15f) + 0.12f,
-            w.skyHorizon[2] * (0.45f - nightFactor * 0.10f) + 0.18f
+            w.skyHorizon[0] * (0.32f - nightFactor * 0.10f) + 0.055f,
+            w.skyHorizon[1] * (0.32f - nightFactor * 0.10f) + 0.060f,
+            w.skyHorizon[2] * (0.34f - nightFactor * 0.08f) + 0.085f
         )
 
         // Camera setup (cinematic 3rd-person or Hub orbit)
@@ -418,7 +422,7 @@ class GlowRunRenderer(
         // PASS 2: HDR + MRT MAIN SCENE PASS
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrFbo)
         GLES30.glViewport(0, 0, hdrW, hdrH)
-        GLES30.glClearColor(w.fogColor[0], w.fogColor[1], w.fogColor[2], 1f)
+        GLES30.glClearColor(w.fogColor[0] * 0.78f, w.fogColor[1] * 0.78f, w.fogColor[2] * 0.78f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
         // Bind shadow map on unit 0
@@ -443,7 +447,7 @@ class GlowRunRenderer(
             pbrProg.setFloat("uMetallic", w.metallic)
             pbrProg.setFloat("uRoughness", w.roughness)
             pbrProg.setVec3("uEmissive", w.accentGlow)
-            pbrProg.setFloat("uEmissiveStrength", 1.15f)
+            pbrProg.setFloat("uEmissiveStrength", 0.78f)
             pbrProg.setInt("uMaterialMode", 1)
             pbrProg.setVec4("uColorTint", 1f, 1f, 1f, 1f)
             trackMesh.draw()
@@ -485,7 +489,7 @@ class GlowRunRenderer(
             pbrInstProg.setFloat("uMetallic", w.metallic)
             pbrInstProg.setFloat("uRoughness", 0.35f)
             pbrInstProg.setVec3("uEmissive", w.accentGlow)
-            pbrInstProg.setFloat("uEmissiveStrength", 0.55f)
+            pbrInstProg.setFloat("uEmissiveStrength", 0.34f)
             pbrInstProg.setInt("uMaterialMode", 0)
             boxInstMesh.drawInstanced(instPropsA, propACount)
         }
@@ -494,7 +498,7 @@ class GlowRunRenderer(
             pbrInstProg.setFloat("uMetallic", 0.45f)
             pbrInstProg.setFloat("uRoughness", 0.18f)
             pbrInstProg.setVec3("uEmissive", w.accentGlow)
-            pbrInstProg.setFloat("uEmissiveStrength", 1.1f)
+            pbrInstProg.setFloat("uEmissiveStrength", 0.68f)
             pbrInstProg.setInt("uMaterialMode", 2)
             coneInstMesh.drawInstanced(instPropsB, propBCount)
         }
@@ -503,7 +507,7 @@ class GlowRunRenderer(
             pbrInstProg.setFloat("uMetallic", 0.85f)
             pbrInstProg.setFloat("uRoughness", 0.14f)
             pbrInstProg.setVec3("uEmissive", w.accentGlow)
-            pbrInstProg.setFloat("uEmissiveStrength", 0.9f)
+            pbrInstProg.setFloat("uEmissiveStrength", 0.76f)
             pbrInstProg.setInt("uMaterialMode", 2)
             sphereInstMesh.drawInstanced(instCollectibles, collectibleCount)
         }
@@ -578,7 +582,7 @@ class GlowRunRenderer(
         compositeProg.setInt("uDofEnabled", if (cfg.depthOfField) 1 else 0)
         compositeProg.setFloat("uSpeedFactor", ((gameWorld.forwardSpeed - 16f) / 14f).coerceIn(0f, 1f))
         compositeProg.setFloat("uHitFlash", gameWorld.hitFlash)
-        compositeProg.setFloat("uExposure", 1.15f)
+        compositeProg.setFloat("uExposure", 0.91f)
         quadMesh.draw()
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
@@ -599,7 +603,7 @@ class GlowRunRenderer(
         prog.setVec3("uSunColor", sunColor)
         prog.setVec3("uAmbientSky", ambientSky)
         prog.setVec3("uFogColor", w.fogColor)
-        prog.setFloat("uFogDensity", 0.0085f)
+        prog.setFloat("uFogDensity", 0.0058f)
         prog.setVec3("uSkyHorizon", w.skyHorizon)
         prog.setVec3("uSkyTop", w.skyTop)
         prog.setFloat("uTime", gameWorld.worldTime)

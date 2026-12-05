@@ -16,6 +16,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.engine.GlowRunRenderer
 import com.example.game.GameWorld
+import com.example.game.input.RunnerInputMapper
+import com.example.game.input.RunnerVerticalAction
+import com.example.game.input.ScreenHorizontalDirection
+import com.example.game.input.ScreenVerticalDirection
 import com.example.game.model.ControlSettings
 import com.example.game.model.GraphicsConfig
 import kotlin.math.abs
@@ -64,11 +68,18 @@ class GlowRunGLSurfaceView(
                         swipeHandled = true
                         if (abs(dx) > abs(dy)) {
                             // Swipe Left / Right -> Switch Lanes
-                            gameWorld.moveLane(if (dx > 0) 1 else -1, fromManual = true)
+                            gameWorld.moveLane(
+                                RunnerInputMapper.laneDelta(
+                                    if (dx > 0f) ScreenHorizontalDirection.RIGHT else ScreenHorizontalDirection.LEFT
+                                ),
+                                fromManual = true
+                            )
                         } else {
                             // Swipe Up -> Jump, Swipe Down -> Slide
-                            if (dy < 0) gameWorld.jump(fromManual = true)
-                            else gameWorld.slide(fromManual = true)
+                            when (RunnerInputMapper.verticalAction(if (dy < 0f) ScreenVerticalDirection.UP else ScreenVerticalDirection.DOWN)) {
+                                RunnerVerticalAction.JUMP -> gameWorld.jump(fromManual = true)
+                                RunnerVerticalAction.SLIDE -> gameWorld.slide(fromManual = true)
+                            }
                         }
                     }
                 }
@@ -94,7 +105,7 @@ fun GameSurfaceView(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val renderer = remember(gameWorld) {
-        GlowRunRenderer(gameWorld, onFpsAndSnapshot)
+        GlowRunRenderer(context.applicationContext, gameWorld, onFpsAndSnapshot)
     }
     val glView = remember(context, gameWorld, renderer) {
         GlowRunGLSurfaceView(context, gameWorld, renderer)
