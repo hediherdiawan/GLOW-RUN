@@ -243,6 +243,7 @@ class AiAutopilotEngine {
                         if (isCriticalHealth) 4.0f else 2.1f
                     ItemType.MISSILE_PACK, ItemType.WEAPON_UPGRADE -> 2.4f
                     ItemType.POWER_GLOVES, ItemType.MINI_DRONE, ItemType.UFO_TRANSFORM, ItemType.TIME_FREEZE, ItemType.MAGNET_CORE -> 2.1f
+                    ItemType.HOVERBIKE -> 2.6f
                     ItemType.JETPACK, ItemType.SPEED_SHOES -> if (isCriticalHealth) 2.4f else 1.5f
                     ItemType.RAINBOW_CORE -> 2.3f
                     ItemType.PURPLE_GEM -> 1.3f

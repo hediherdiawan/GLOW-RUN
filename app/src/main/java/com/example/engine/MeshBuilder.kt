@@ -405,4 +405,129 @@ object MeshBuilder {
         b.addTri(i0, i2, i3)
         return b.build(false)
     }
+
+    /**
+     * Sculpted aerodynamic 3D Hoverbike chassis extruded along Z (-1.25 tail to +1.35 nose).
+     */
+    fun createHoverbikeBodyMesh(): Mesh {
+        val b = Builder()
+        // (z, halfWidth, yBottom, yTop)
+        val sections = listOf(
+            floatArrayOf(-1.25f, 0.08f, 0.28f, 0.42f),
+            floatArrayOf(-0.92f, 0.34f, 0.16f, 0.54f),
+            floatArrayOf(-0.45f, 0.42f, 0.12f, 0.46f), // dipped saddle seat
+            floatArrayOf(0.05f, 0.38f, 0.14f, 0.56f),  // tank rise
+            floatArrayOf(0.55f, 0.46f, 0.18f, 0.72f),  // wide front intake cowl
+            floatArrayOf(1.02f, 0.24f, 0.24f, 0.52f),
+            floatArrayOf(1.38f, 0.04f, 0.30f, 0.38f)   // sharp aerodynamic nose
+        )
+        val ringSlices = 14
+        val ringStride = ringSlices + 1
+        for (si in sections.indices) {
+            val sec = sections[si]
+            val z = sec[0]
+            val hw = sec[1]
+            val yb = sec[2]
+            val yt = sec[3]
+            val yc = (yb + yt) * 0.5f
+            val hy = (yt - yb) * 0.5f
+            val v = si.toFloat() / (sections.size - 1)
+            for (j in 0..ringSlices) {
+                val u = j.toFloat() / ringSlices
+                val theta = u * 2f * PI.toFloat()
+                val ct = cos(theta)
+                val st = sin(theta)
+                // Slight diamond bevel for sharp cyber fairing lines
+                val bevel = 0.88f + 0.12f * cos(4f * theta)
+                val x = ct * hw * bevel
+                val y = yc + st * hy * bevel
+                val nx = ct / hw.coerceAtLeast(0.05f)
+                val ny = st / hy.coerceAtLeast(0.05f)
+                val len = sqrt(nx * nx + ny * ny + 0.04f)
+                b.addVertex(x, y, z, nx / len, ny / len, 0.15f / len, u, v, -st, ct, 0f)
+            }
+        }
+        for (si in 0 until sections.size - 1) {
+            for (j in 0 until ringSlices) {
+                val a = si * ringStride + j
+                val c = a + ringStride
+                b.addTri(a, c, a + 1)
+                b.addTri(a + 1, c, c + 1)
+            }
+        }
+        return b.build(false)
+    }
+
+    /**
+     * Multi-tiered bevelled 3D cyber pedestal dais for Hub & Codex inspection.
+     */
+    fun createPedestalMesh(): Mesh = createLathe(
+        profile = listOf(
+            0.05f to -0.35f,
+            1.55f to -0.35f,
+            1.42f to -0.20f,
+            1.18f to -0.14f,
+            1.28f to -0.04f,
+            1.15f to 0.02f,
+            0.02f to 0.02f
+        ),
+        slices = 24,
+        zSquash = 1.0f
+    )
+
+    /**
+     * Volumetric 3D 6-ray plasma muzzle flash star burst along +Z.
+     */
+    fun createMuzzleStarMesh(): Mesh {
+        val b = Builder()
+        val rays = 6
+        val core = b.addVertex(0f, 0f, 0.0f, 0f, 0f, -1f, 0.5f, 0.5f, 1f, 0f, 0f)
+        val tipFwd = b.addVertex(0f, 0f, 1.0f, 0f, 0f, 1f, 0.5f, 1f, 1f, 0f, 0f)
+        val ringVerts = IntArray(rays * 2)
+        for (i in 0 until rays * 2) {
+            val a = i.toFloat() / (rays * 2) * 2f * PI.toFloat()
+            val r = if (i % 2 == 0) 0.72f else 0.18f
+            val z = if (i % 2 == 0) 0.28f else 0.16f
+            val x = cos(a) * r
+            val y = sin(a) * r
+            ringVerts[i] = b.addVertex(x, y, z, cos(a), sin(a), 0.35f, 0.5f + x * 0.5f, 0.5f + y * 0.5f, -sin(a), cos(a), 0f)
+        }
+        for (i in 0 until rays * 2) {
+            val next = (i + 1) % (rays * 2)
+            b.addTri(core, ringVerts[next], ringVerts[i])
+            b.addTri(tipFwd, ringVerts[i], ringVerts[next])
+        }
+        return b.build(false)
+    }
+
+    /**
+     * Faceted 3D crystal shard cluster for Star Sprite pet & celestial sanctums.
+     */
+    fun createCrystalClusterMesh(): Mesh {
+        val b = Builder()
+        fun addShard(ox: Float, oz: Float, h: Float, r: Float, tiltX: Float, tiltZ: Float) {
+            val sides = 5
+            val baseCenter = b.addVertex(ox, -h * 0.45f, oz, 0f, -1f, 0f, 0.5f, 0f, 1f, 0f, 0f)
+            val apexX = ox + tiltX
+            val apexZ = oz + tiltZ
+            val apex = b.addVertex(apexX, h * 0.55f, apexZ, 0f, 1f, 0f, 0.5f, 1f, 1f, 0f, 0f)
+            val midRing = IntArray(sides)
+            for (s in 0 until sides) {
+                val a = s.toFloat() / sides * 2f * PI.toFloat()
+                val vx = ox + cos(a) * r + tiltX * 0.35f
+                val vz = oz + sin(a) * r + tiltZ * 0.35f
+                midRing[s] = b.addVertex(vx, 0.05f, vz, cos(a), 0.15f, sin(a), s.toFloat() / sides, 0.5f, -sin(a), 0f, cos(a))
+            }
+            for (s in 0 until sides) {
+                val n = (s + 1) % sides
+                b.addTri(baseCenter, midRing[s], midRing[n])
+                b.addTri(apex, midRing[n], midRing[s])
+            }
+        }
+        addShard(0f, 0f, 1.15f, 0.24f, 0f, 0f)
+        addShard(-0.22f, 0.14f, 0.72f, 0.16f, -0.18f, 0.12f)
+        addShard(0.24f, 0.10f, 0.76f, 0.16f, 0.20f, 0.10f)
+        addShard(0.02f, -0.24f, 0.68f, 0.15f, 0.04f, -0.22f)
+        return b.build(false)
+    }
 }

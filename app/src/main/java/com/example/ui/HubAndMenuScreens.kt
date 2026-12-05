@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Diamond
@@ -77,6 +78,7 @@ import com.example.game.model.CharacterId
 import com.example.game.model.CostumeId
 import com.example.game.model.GameMode
 import com.example.game.model.GraphicsPreset
+import com.example.game.model.PetId
 import com.example.game.model.TimeOfDay
 import com.example.game.model.WeaponType
 import com.example.game.model.WorldId
@@ -98,6 +100,7 @@ fun HubOverlay(
     onPlay: () -> Unit,
     onOpenGarage: () -> Unit,
     onOpenWorlds: () -> Unit,
+    onOpenCodex: () -> Unit,
     onOpenRewards: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -192,6 +195,11 @@ fun HubOverlay(
                 color = PlasmaAmber
             )
             Text(
+                text = "Companion: ${progress.selectedPet.displayName}",
+                style = MaterialTheme.typography.labelSmall,
+                color = CyberMagenta
+            )
+            Text(
                 text = "Realm: ${progress.selectedWorld.displayName}",
                 style = MaterialTheme.typography.labelSmall,
                 color = FrostWhite
@@ -216,7 +224,7 @@ fun HubOverlay(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onOpenGarage,
                     modifier = Modifier
@@ -238,6 +246,17 @@ fun HubOverlay(
                     Icon(Icons.Default.Explore, contentDescription = null, tint = PlasmaAmber)
                     Spacer(Modifier.width(6.dp))
                     Text("WORLDS & MODES", color = FrostWhite)
+                }
+                OutlinedButton(
+                    onClick = onOpenCodex,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("hub_codex_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = CyberMagenta)
+                    Spacer(Modifier.width(6.dp))
+                    Text("3D CODEX", color = FrostWhite)
                 }
             }
 
@@ -289,10 +308,11 @@ fun GarageScreen(
     onSelectAura: (AuraId) -> Unit,
     onSelectWeapon: (WeaponType) -> Unit,
     onUpgradeWeapon: (WeaponType) -> Unit,
+    onSelectOrUnlockPet: (PetId) -> Unit,
     onUpgradeStat: (String) -> Unit,
     onBack: () -> Unit
 ) {
-    var tab by remember { mutableIntStateOf(0) } // 0=Characters, 1=Weapons, 2=Gear & Stats
+    var tab by remember { mutableIntStateOf(0) } // 0=Characters, 1=Weapons, 2=3D Pets, 3=Gear & Stats
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -303,7 +323,7 @@ fun GarageScreen(
         ScreenHeader("HEROES & ARMORY", "${progress.coins} Coins • ${progress.gems} Gems", onBack)
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("8 CHARACTERS", "8 WEAPONS", "CUSTOMIZE & UPGRADES").forEachIndexed { idx, label ->
+            listOf("8 CHARACTERS", "8 WEAPONS", "3D PETS", "CUSTOMIZE & UPGRADES").forEachIndexed { idx, label ->
                 FilterChip(
                     selected = tab == idx,
                     onClick = { tab = idx },
@@ -403,6 +423,52 @@ fun GarageScreen(
                             ) {
                                 Text(if (lvl >= 10) "MAXED" else "UPGRADE ($upgCost)")
                             }
+                        }
+                    }
+                }
+            }
+            2 -> LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(PetId.entries) { pet ->
+                    val unlocked = pet in progress.unlockedPets
+                    val selected = pet == progress.selectedPet
+                    val pc = Color(pet.glowColor[0], pet.glowColor[1], pet.glowColor[2])
+                    Column(
+                        modifier = Modifier
+                            .width(215.dp)
+                            .fillMaxHeight(0.88f)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(ObsidianPanel)
+                            .border(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) NeonCyan else pc.copy(alpha = 0.45f),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .clickable { onSelectOrUnlockPet(pet) }
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(pet.displayName, style = MaterialTheme.typography.titleLarge, color = pc)
+                            Text(pet.title, style = MaterialTheme.typography.labelLarge, color = FrostWhite)
+                            Text(pet.abilityDesc, style = MaterialTheme.typography.bodySmall, color = SlateMuted)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) NeonCyan else if (unlocked) MidnightHull else PlasmaAmber)
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = when {
+                                    selected -> "EQUIPPED"
+                                    unlocked -> "SELECT"
+                                    else -> "UNLOCK ${pet.unlockCoins}"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected || !unlocked) DeepSpace else FrostWhite
+                            )
                         }
                     }
                 }

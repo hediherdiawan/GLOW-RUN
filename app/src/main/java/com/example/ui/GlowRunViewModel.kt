@@ -11,13 +11,17 @@ import com.example.game.GameWorld
 import com.example.game.model.AiSettings
 import com.example.game.model.AuraId
 import com.example.game.model.BackpackId
+import com.example.game.model.BossType
 import com.example.game.model.CharacterId
+import com.example.game.model.CodexCategory
 import com.example.game.model.ControlSettings
 import com.example.game.model.CostumeId
+import com.example.game.model.EnemyType
 import com.example.game.model.GameMode
 import com.example.game.model.GraphicsConfig
 import com.example.game.model.GraphicsPreset
 import com.example.game.model.HudSnapshot
+import com.example.game.model.PetId
 import com.example.game.model.TimeOfDay
 import com.example.game.model.WeaponType
 import com.example.game.model.WorldId
@@ -34,8 +38,18 @@ enum class AppScreen {
     GARAGE,
     WORLDS_MODES,
     REWARDS,
-    SETTINGS
+    SETTINGS,
+    CODEX
 }
+
+data class CodexUiState(
+    val category: CodexCategory = CodexCategory.HEROES,
+    val character: CharacterId = CharacterId.PIP,
+    val pet: PetId = PetId.CYBER_OWL,
+    val showHoverbike: Boolean = false,
+    val enemy: EnemyType = EnemyType.COMBAT_DRONE,
+    val boss: BossType = BossType.TITAN_MECHA
+)
 
 class GlowRunViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = GameRepository(application)
@@ -62,6 +76,9 @@ class GlowRunViewModel(application: Application) : AndroidViewModel(application)
 
     private val _secretPanelVisible = MutableStateFlow(false)
     val secretPanelVisible: StateFlow<Boolean> = _secretPanelVisible.asStateFlow()
+
+    private val _codexState = MutableStateFlow(CodexUiState())
+    val codexState: StateFlow<CodexUiState> = _codexState.asStateFlow()
 
     private var runRecorded = false
 
@@ -99,7 +116,9 @@ class GlowRunViewModel(application: Application) : AndroidViewModel(application)
                     gems = snap.gemsRun,
                     xpGained = snap.xpRun + (snap.distanceMeters / 5),
                     bossesDefeated = snap.bossesDefeatedRun,
-                    enemiesDefeated = snap.enemiesDefeatedRun
+                    enemiesDefeated = snap.enemiesDefeatedRun,
+                    enemyKills = gameWorld.runEnemyKills.toMap(),
+                    bossKills = gameWorld.runBossKills.toMap()
                 )
             }
         }
@@ -107,13 +126,71 @@ class GlowRunViewModel(application: Application) : AndroidViewModel(application)
 
     fun navigate(target: AppScreen) {
         _screen.value = target
-        if (target == AppScreen.HUB) {
-            _isPaused.value = false
-            gameWorld.isPaused = false
-            soundEngine.paused = false
-            gameWorld.startHubPreview(progress.value, settings.value.timeOfDay)
+        when (target) {
+            AppScreen.HUB -> {
+                _isPaused.value = false
+                gameWorld.isPaused = false
+                soundEngine.paused = false
+                gameWorld.startHubPreview(progress.value, settings.value.timeOfDay)
+            }
+            AppScreen.CODEX -> {
+                _isPaused.value = false
+                gameWorld.isPaused = false
+                gameWorld.startCodexPreview(progress.value, settings.value.timeOfDay)
+                _codexState.value = CodexUiState(
+                    category = gameWorld.codexCategory,
+                    character = gameWorld.codexCharacter,
+                    pet = gameWorld.codexPet,
+                    showHoverbike = gameWorld.codexShowHoverbike,
+                    enemy = gameWorld.codexEnemy,
+                    boss = gameWorld.codexBoss
+                )
+            }
+            else -> {}
         }
     }
+
+    fun selectCodexCategory(cat: CodexCategory) {
+        gameWorld.codexCategory = cat
+        gameWorld.codexYaw = 0.40f
+        gameWorld.codexPitch = 0.16f
+        gameWorld.codexZoom = 1.0f
+        _codexState.value = _codexState.value.copy(category = cat)
+    }
+
+    fun selectCodexHero(ch: CharacterId) {
+        gameWorld.codexCategory = CodexCategory.HEROES
+        gameWorld.codexCharacter = ch
+        _codexState.value = _codexState.value.copy(category = CodexCategory.HEROES, character = ch)
+    }
+
+    fun selectCodexPet(pet: PetId) {
+        gameWorld.codexCategory = CodexCategory.VEHICLES_PETS
+        gameWorld.codexShowHoverbike = false
+        gameWorld.codexPet = pet
+        _codexState.value = _codexState.value.copy(category = CodexCategory.VEHICLES_PETS, showHoverbike = false, pet = pet)
+    }
+
+    fun selectCodexHoverbike() {
+        gameWorld.codexCategory = CodexCategory.VEHICLES_PETS
+        gameWorld.codexShowHoverbike = true
+        _codexState.value = _codexState.value.copy(category = CodexCategory.VEHICLES_PETS, showHoverbike = true)
+    }
+
+    fun selectCodexEnemy(e: EnemyType) {
+        gameWorld.codexCategory = CodexCategory.ENEMIES
+        gameWorld.codexEnemy = e
+        _codexState.value = _codexState.value.copy(category = CodexCategory.ENEMIES, enemy = e)
+    }
+
+    fun selectCodexBoss(b: BossType) {
+        gameWorld.codexCategory = CodexCategory.BOSSES
+        gameWorld.codexBoss = b
+        _codexState.value = _codexState.value.copy(category = CodexCategory.BOSSES, boss = b)
+    }
+
+    fun triggerCodexAction() = gameWorld.triggerCodexAction()
+    fun zoomCodex(factor: Float) = gameWorld.zoomCodex(factor)
 
     fun launchRun() {
         runRecorded = false
@@ -173,6 +250,22 @@ class GlowRunViewModel(application: Application) : AndroidViewModel(application)
                         coins = p.coins - char.unlockCoins,
                         unlockedCharacters = p.unlockedCharacters + char,
                         selectedCharacter = char
+                    )
+                } else p
+            }
+        }
+    }
+
+    fun selectOrUnlockPet(pet: PetId) {
+        viewModelScope.launch {
+            repo.updateProgress { p ->
+                if (pet in p.unlockedPets) {
+                    p.copy(selectedPet = pet)
+                } else if (p.coins >= pet.unlockCoins) {
+                    p.copy(
+                        coins = p.coins - pet.unlockCoins,
+                        unlockedPets = p.unlockedPets + pet,
+                        selectedPet = pet
                     )
                 } else p
             }

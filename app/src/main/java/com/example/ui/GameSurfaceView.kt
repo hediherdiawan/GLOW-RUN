@@ -36,6 +36,9 @@ class GlowRunGLSurfaceView(
 
     private var startX = 0f
     private var startY = 0f
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
+    private var prevPinchDist = 0f
     private var swipeHandled = false
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
@@ -49,6 +52,50 @@ class GlowRunGLSurfaceView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (gameWorld.isCodexPreview) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    prevPinchDist = 0f
+                    return true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (event.pointerCount >= 2) {
+                        prevPinchDist = kotlin.math.hypot(
+                            event.getX(0) - event.getX(1),
+                            event.getY(0) - event.getY(1)
+                        )
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount >= 2) {
+                        val dist = kotlin.math.hypot(
+                            event.getX(0) - event.getX(1),
+                            event.getY(0) - event.getY(1)
+                        )
+                        if (prevPinchDist > 10f && dist > 10f) {
+                            gameWorld.zoomCodex(dist / prevPinchDist)
+                        }
+                        prevPinchDist = dist
+                    } else {
+                        val dx = event.x - lastTouchX
+                        val dy = event.y - lastTouchY
+                        lastTouchX = event.x
+                        lastTouchY = event.y
+                        gameWorld.rotateCodex(-dx * 0.0085f, dy * 0.0065f)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                    prevPinchDist = 0f
+                    return true
+                }
+            }
+            return true
+        }
+
         if (gameWorld.isHubPreview || gameWorld.isPaused || gameWorld.isGameOver || gameWorld.isVictory) {
             return super.onTouchEvent(event)
         }

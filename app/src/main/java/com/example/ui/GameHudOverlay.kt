@@ -316,6 +316,34 @@ fun GameHudOverlay(
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
+                    if (hud.hoverbikeTime > 0f) {
+                        Text(
+                            text = "HOVERBIKE ${hud.hoverbikeTime.toInt() + 1}s",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = DeepSpace,
+                            modifier = Modifier
+                                .testTag("hoverbike_hud_pill")
+                                .background(NeonCyan, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (hud.petName.isNotEmpty()) {
+                        Text(
+                            text = "${hud.petName.uppercase()}${if (hud.petShieldReady) " • SHIELD" else ""}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hud.petShieldReady) EmeraldVital else SlateMuted,
+                            modifier = Modifier
+                                .testTag("pet_hud_pill")
+                                .background(DeepSpace.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                                .border(
+                                    1.dp,
+                                    if (hud.petShieldReady) EmeraldVital.copy(alpha = 0.7f) else SlateMuted.copy(alpha = 0.4f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
                     if (hud.activePowerLabel.isNotEmpty()) {
                         Text(
                             text = hud.activePowerLabel,

@@ -9,6 +9,7 @@ import com.example.game.model.BackpackId
 import com.example.game.model.BossAttackKind
 import com.example.game.model.BossType
 import com.example.game.model.CharacterId
+import com.example.game.model.CodexCategory
 import com.example.game.model.CostumeId
 import com.example.game.model.EnemyTier
 import com.example.game.model.EnemyType
@@ -16,6 +17,7 @@ import com.example.game.model.GameMode
 import com.example.game.model.GameplayEvent
 import com.example.game.model.HudSnapshot
 import com.example.game.model.ItemType
+import com.example.game.model.PetId
 import com.example.game.model.PlayerAnimState
 import com.example.game.model.SpecialSection
 import com.example.game.model.TimeOfDay
@@ -106,6 +108,11 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     var costume = CostumeId.CLASSIC
     var backpack = BackpackId.AERO_PACK
     var aura = AuraId.CYAN_PULSE
+    var pet = PetId.CYBER_OWL
+    var petAnimPhase = 0f
+    var petAttackTimer = 1.2f
+    var petShieldCooldown = 0f
+    var petHealTimer = 6.0f
     var currentWeapon = WeaponType.PLASMA_BLASTER
     var weaponLevels = List(WeaponType.entries.size) { 1 }
     var tempWeaponBoost = 0
@@ -124,11 +131,15 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     var lastCritTimer = 0f
     var enemiesDefeatedRun = 0
     var bossesDefeatedRun = 0
+    val runEnemyKills = mutableMapOf<EnemyType, Int>()
+    val runBossKills = mutableMapOf<BossType, Int>()
     var bossRushStage = 0
 
     // Power-up timers
     var shieldTimer = 0f
     var jetpackTimer = 0f
+    var hoverbikeTimer = 0f
+    var muzzleFlashTimer = 0f
     var speedShoesTimer = 0f
     var powerGlovesTimer = 0f
     var regenTimer = 0f
@@ -160,8 +171,21 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     var timeAttackRemaining = 90f
     var isPaused = false
     var isHubPreview = true
+    var isCodexPreview = false
     var isGameOver = false
     var isVictory = false
+
+    // 3D Codex Inspection State
+    var codexCategory = CodexCategory.HEROES
+    var codexCharacter = CharacterId.PIP
+    var codexPet = PetId.CYBER_OWL
+    var codexEnemy = EnemyType.COMBAT_DRONE
+    var codexBoss = BossType.TITAN_MECHA
+    var codexShowHoverbike = false
+    var codexYaw = 0.40f
+    var codexPitch = 0.16f
+    var codexZoom = 1.0f
+    var codexActionTimer = 0f
 
     // Combat & Input
     private var fireCooldown = 0f
@@ -169,6 +193,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     private var footstepTimer = 0f
     private var spawnAheadZ = 20f
     private var nextBossZ = 240f
+    private var lastHoverbikeSegmentS = -999f
     private var lastCombatFlag = false
     private var weatherSpawnTimer = 0f
     private var rng = Random(42L)
@@ -182,6 +207,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
 
     fun startHubPreview(progress: PlayerProgress, timeChoice: TimeOfDay) {
         isHubPreview = true
+        isCodexPreview = false
         isPaused = false
         isGameOver = false
         isVictory = false
@@ -193,8 +219,65 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         animState = PlayerAnimState.IDLE
     }
 
+    fun startCodexPreview(progress: PlayerProgress, timeChoice: TimeOfDay) {
+        isHubPreview = false
+        isCodexPreview = true
+        isPaused = false
+        isGameOver = false
+        isVictory = false
+        applyProgress(progress, timeChoice)
+        clearAllPools()
+        resetPlayerTransforms()
+        codexCharacter = progress.selectedCharacter
+        codexPet = if (progress.selectedPet == PetId.NONE) PetId.CYBER_OWL else progress.selectedPet
+        codexYaw = 0.40f
+        codexPitch = 0.16f
+        codexZoom = 1.0f
+        codexActionTimer = 0f
+        animState = PlayerAnimState.IDLE
+    }
+
+    fun rotateCodex(dYaw: Float, dPitch: Float) {
+        codexYaw += dYaw
+        codexPitch = (codexPitch + dPitch).coerceIn(-0.32f, 0.78f)
+    }
+
+    fun zoomCodex(factorDelta: Float) {
+        codexZoom = (codexZoom * factorDelta).coerceIn(0.55f, 2.2f)
+    }
+
+    fun triggerCodexAction() {
+        codexActionTimer = 1.6f
+        muzzleFlashTimer = 0.18f
+        recoilTimer = 0.20f
+        val (lx, ly, lz, col) = when (codexCategory) {
+            CodexCategory.HEROES -> {
+                val c = currentWeapon.color
+                feedback?.onShoot(currentWeapon)
+                arrayOf(0.42f, 1.05f, 0.95f, c)
+            }
+            CodexCategory.VEHICLES_PETS -> {
+                val c = if (codexShowHoverbike) currentWeapon.color else codexPet.glowColor
+                feedback?.onShoot(currentWeapon)
+                arrayOf(0f, 1.15f, 0.85f, c)
+            }
+            CodexCategory.ENEMIES -> {
+                feedback?.onShoot(WeaponType.PLASMA_BLASTER)
+                arrayOf(0f, 1.35f, 0.85f, codexEnemy.accentColor)
+            }
+            CodexCategory.BOSSES -> {
+                feedback?.onExplosion(0f, 0f, 0.8f)
+                arrayOf(0f, 3.2f, 1.5f, codexBoss.glowColor)
+            }
+        }
+        val c = col as FloatArray
+        addPointLight(lx as Float, ly as Float, lz as Float, c[0], c[1], c[2], 6.5f, 4.0f)
+        spawnBurstWorld(lx, ly, lz, 26, c[0], c[1], c[2], 5.5f)
+    }
+
     fun startRun(progress: PlayerProgress, timeChoice: TimeOfDay, ai: AiSettings) {
         isHubPreview = false
+        isCodexPreview = false
         isPaused = false
         isGameOver = false
         isVictory = false
@@ -221,7 +304,10 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         lastCritTimer = 0f
         enemiesDefeatedRun = 0
         bossesDefeatedRun = 0
+        runEnemyKills.clear()
+        runBossKills.clear()
         bossRushStage = 0
+        lastHoverbikeSegmentS = -999f
         tempWeaponBoost = 0
         timeAttackRemaining = 90f
         skillCharge = 1f
@@ -260,6 +346,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         costume = progress.selectedCostume
         backpack = progress.selectedBackpack
         aura = progress.selectedAura
+        pet = progress.selectedPet
         currentWeapon = progress.selectedWeapon
         weaponLevels = progress.weaponLevels
         world = progress.selectedWorld
@@ -290,6 +377,11 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         grappleTimer = 0f
         shieldTimer = 0f
         jetpackTimer = 0f
+        hoverbikeTimer = 0f
+        muzzleFlashTimer = 0f
+        petAttackTimer = 1.0f
+        petShieldCooldown = 0f
+        petHealTimer = 6.0f
         speedShoesTimer = 0f
         powerGlovesTimer = 0f
         regenTimer = 0f
@@ -323,13 +415,13 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     }
 
     fun moveLane(delta: Int, fromManual: Boolean = true) {
-        if (isPaused || isGameOver || isVictory || isHubPreview) return
+        if (isPaused || isGameOver || isVictory || isHubPreview || isCodexPreview) return
         if (fromManual) triggerManualOverride()
         targetLaneIndex = (targetLaneIndex + delta).coerceIn(0, 4)
     }
 
     fun jump(fromManual: Boolean = true) {
-        if (isPaused || isGameOver || isVictory || isHubPreview) return
+        if (isPaused || isGameOver || isVictory || isHubPreview || isCodexPreview) return
         if (fromManual) triggerManualOverride()
         if (isGrounded || wallRunTimer > 0f) {
             velY = 12.8f
@@ -351,7 +443,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     }
 
     fun slide(fromManual: Boolean = true) {
-        if (isPaused || isGameOver || isVictory || isHubPreview) return
+        if (isPaused || isGameOver || isVictory || isHubPreview || isCodexPreview) return
         if (fromManual) triggerManualOverride()
         if (!isGrounded && velY > -14f) {
             velY = -16f
@@ -362,7 +454,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     }
 
     fun dash(fromManual: Boolean = true) {
-        if (isPaused || isGameOver || isVictory || isHubPreview) return
+        if (isPaused || isGameOver || isVictory || isHubPreview || isCodexPreview) return
         if (fromManual) triggerManualOverride()
         if (dashCooldown <= 0f) {
             dashTimer = 0.34f
@@ -381,7 +473,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     }
 
     fun triggerSkill(fromManual: Boolean = true) {
-        if (isPaused || isGameOver || isVictory || isHubPreview) return
+        if (isPaused || isGameOver || isVictory || isHubPreview || isCodexPreview) return
         if (fromManual) triggerManualOverride()
         if (skillCharge < 1f) return
         skillCharge = 0f
@@ -418,8 +510,21 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         val cappedDt = rawDt.coerceIn(0.001f, 0.05f)
         worldTime += cappedDt
 
+        if (isCodexPreview) {
+            animTime += cappedDt
+            petAnimPhase += cappedDt * 3.8f
+            muzzleFlashTimer = (muzzleFlashTimer - cappedDt).coerceAtLeast(0f)
+            recoilTimer = (recoilTimer - cappedDt).coerceAtLeast(0f)
+            codexActionTimer = (codexActionTimer - cappedDt).coerceAtLeast(0f)
+            boss.animTime += cappedDt
+            updateParticles(cappedDt)
+            updatePointLights(cappedDt)
+            animState = if (recoilTimer > 0f) PlayerAnimState.SHOOTING else PlayerAnimState.IDLE
+            return
+        }
         if (isHubPreview) {
             animTime += cappedDt
+            petAnimPhase += cappedDt * 3.4f
             animState = PlayerAnimState.IDLE
             return
         }
@@ -444,6 +549,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         ziplineTimer = (ziplineTimer - dt).coerceAtLeast(0f)
         grappleTimer = (grappleTimer - dt).coerceAtLeast(0f)
         recoilTimer = (recoilTimer - dt).coerceAtLeast(0f)
+        muzzleFlashTimer = (muzzleFlashTimer - cappedDt).coerceAtLeast(0f)
         hitReactionTimer = (hitReactionTimer - dt).coerceAtLeast(0f)
         invulnTimer = (invulnTimer - dt).coerceAtLeast(0f)
         hitFlash = (hitFlash - cappedDt * 2.4f).coerceAtLeast(0f)
@@ -458,6 +564,11 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
 
         shieldTimer = (shieldTimer - dt).coerceAtLeast(0f)
         jetpackTimer = (jetpackTimer - dt).coerceAtLeast(0f)
+        hoverbikeTimer = (hoverbikeTimer - dt).coerceAtLeast(0f)
+        petAnimPhase += dt * 4.2f
+        petAttackTimer = (petAttackTimer - dt).coerceAtLeast(0f)
+        petShieldCooldown = (petShieldCooldown - dt).coerceAtLeast(0f)
+        petHealTimer = (petHealTimer - dt).coerceAtLeast(0f)
         speedShoesTimer = (speedShoesTimer - dt).coerceAtLeast(0f)
         powerGlovesTimer = (powerGlovesTimer - dt).coerceAtLeast(0f)
         regenTimer = (regenTimer - dt).coerceAtLeast(0f)
@@ -509,12 +620,19 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         val aheadSample = trackSpline.sample(playerZ + 18f, activeBranchIndex)
         trackSpline.bossArenaFlatten = boss.active
 
+        // Scenic automatic 3D Hoverbike Sprint on Loop & Drop coaster sections!
+        if (curSample.kind == TrackSegmentKind.LOOP_DROP && playerZ - lastHoverbikeSegmentS > 45f) {
+            lastHoverbikeSegmentS = playerZ
+            hoverbikeTimer = maxOf(hoverbikeTimer, 6.0f)
+            spawnBurstTrack(playerZ, playerX, playerY + 0.5f, 16, 0f, 0.96f, 1f, 6f)
+        }
+
         // Update Special Section indicator
         specialSection = when {
             boss.active -> SpecialSection.BOSS_PURSUIT
             activeEvent == GameplayEvent.TRACK_COLLAPSE -> SpecialSection.FALLING_TRACK_ESCAPE
             ufoTimer > 0f || jetpackTimer > 0f -> SpecialSection.AERIAL_COMBAT
-            speedShoesTimer > 0f -> SpecialSection.HIGH_SPEED_CHASE
+            speedShoesTimer > 0f || hoverbikeTimer > 0f -> SpecialSection.HIGH_SPEED_CHASE
             enemies.count { it.active && !it.isDying && it.z - playerZ in 2f..45f } >= 3 -> SpecialSection.COMBAT_ARENA
             else -> SpecialSection.STANDARD
         }
@@ -614,6 +732,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         val distBoost = (playerZ / 1600f).coerceAtMost(0.45f)
         val baseSpeed = (16.5f * character.speedBonus) * (1f + distBoost)
         val mult = (if (speedShoesTimer > 0f) 1.35f else 1f) *
+            (if (hoverbikeTimer > 0f) 1.38f else 1f) *
             (if (dashTimer > 0f) 1.65f else 1f) *
             (if (ufoTimer > 0f) 1.28f else 1f)
         forwardSpeed = baseSpeed * mult
@@ -685,7 +804,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             }
         }
 
-        // 4. Shooting & Mini Drone
+        // 4. Shooting, Mini Drone & Active 3D Companion Pet
         if (isManualFiring || aiShoot) {
             tryShoot()
         }
@@ -699,6 +818,46 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                     vx = sin(aimYaw) * 72f, vy = sin(aimPitch) * 72f, vz = forwardSpeed + 72f,
                     damage = 20f, weapon = WeaponType.DUAL_PISTOLS
                 )
+            }
+        }
+        if (pet != PetId.NONE) {
+            if (pet == PetId.STAR_SPRITE && petHealTimer <= 0f && mode != GameMode.SURVIVAL) {
+                petHealTimer = 7.5f
+                health = (health + 8f).coerceAtMost(maxHealth)
+                armor = (armor + 6f).coerceAtMost(maxArmor)
+                val gc = pet.glowColor
+                spawnBurstTrack(playerZ, playerX - 0.9f, playerY + 1.7f, 10, gc[0], gc[1], gc[2], 3.5f)
+            }
+            if (petAttackTimer <= 0f) {
+                val targetEnemy = enemies.filter { it.active && !it.isDying && it.z - playerZ in 3f..46f }
+                    .minByOrNull { it.z - playerZ }
+                val hasTarget = targetEnemy != null || (boss.active && boss.z - playerZ in 4f..52f)
+                if (hasTarget) {
+                    petAttackTimer = pet.fireInterval
+                    val tx = targetEnemy?.x ?: boss.x
+                    val ty = if (targetEnemy != null) targetEnemy.y + 0.9f else boss.y + 3.2f
+                    val tz = targetEnemy?.z ?: boss.z
+                    val dz = (tz - playerZ).coerceAtLeast(3f)
+                    val petX = playerX - 1.05f
+                    val petY = playerY + 1.85f + sin(petAnimPhase) * 0.14f
+                    val shotSpeed = 76f
+                    val yawP = atan2(tx - petX, dz)
+                    val pitchP = atan2(ty - petY, dz)
+                    val gc = pet.glowColor
+                    val isMechDual = pet == PetId.MECHA_POD
+                    fireProjectile(
+                        fromPlayer = true,
+                        x = petX, y = petY, z = playerZ + 0.4f,
+                        vx = sin(yawP) * shotSpeed, vy = sin(pitchP) * shotSpeed, vz = forwardSpeed + shotSpeed,
+                        damage = if (pet == PetId.SOLAR_DRAGON) 28f else 20f,
+                        weapon = if (isMechDual) WeaponType.LASER_RIFLE else WeaponType.PLASMA_BLASTER,
+                        isCrit = pet == PetId.SOLAR_DRAGON && rng.nextFloat() < 0.35f,
+                        customColor = gc
+                    )
+                    val wp = trackSpline.toWorldPos(playerZ + 0.6f, petX, petY, activeBranchIndex)
+                    addPointLight(wp[0], wp[1], wp[2], gc[0], gc[1], gc[2], 3.2f, 8.5f)
+                    spawnBurstWorld(wp[0], wp[1], wp[2], 5, gc[0], gc[1], gc[2], 2.8f)
+                }
             }
         }
 
@@ -812,29 +971,36 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     private fun tryShoot() {
         if (fireCooldown > 0f) return
         val lvl = weaponLevels.getOrElse(currentWeapon.ordinal) { 1 } + tempWeaponBoost
-        val isCrit = rng.nextFloat() < 0.20f || weakPointLocked
+        val petCritBonus = if (pet == PetId.SOLAR_DRAGON) 0.12f else 0f
+        val isCrit = rng.nextFloat() < (0.20f + petCritBonus) || weakPointLocked
         val dmgMult = (1f + (lvl - 1) * 0.16f) *
             (if (powerGlovesTimer > 0f) 2.0f else 1f) *
             (if (isCrit) 1.65f else 1f)
         val dmg = currentWeapon.baseDamage * dmgMult
         fireCooldown = currentWeapon.fireInterval
         recoilTimer = 0.16f
+        muzzleFlashTimer = 0.12f
 
         val speed = forwardSpeed + currentWeapon.projectileSpeed
         val vx = sin(aimYaw) * currentWeapon.projectileSpeed
         val vy = sin(aimPitch) * currentWeapon.projectileSpeed
-
-        if (currentWeapon.isDual) {
-            fireProjectile(true, playerX - 0.42f, playerY + 1.0f, playerZ + 0.9f, vx, vy, speed, dmg, currentWeapon, isCrit)
-            fireProjectile(true, playerX + 0.42f, playerY + 1.0f, playerZ + 0.9f, vx, vy, speed, dmg, currentWeapon, isCrit)
-        } else {
-            fireProjectile(true, playerX + 0.38f, playerY + 1.02f, playerZ + 1.0f, vx, vy, speed, dmg, currentWeapon, isCrit)
-        }
+        val muzzleY = playerY + if (hoverbikeTimer > 0f) 1.38f else 1.04f
 
         val c = currentWeapon.color
-        val wp = trackSpline.toWorldPos(playerZ + 1.2f, playerX + 0.38f, playerY + 1.05f, activeBranchIndex)
-        addPointLight(wp[0], wp[1], wp[2], c[0], c[1], c[2], 3.8f, 9f)
-        spawnBurstWorld(wp[0], wp[1], wp[2], 6, c[0], c[1], c[2], 3.5f)
+        if (currentWeapon.isDual) {
+            fireProjectile(true, playerX - 0.42f, muzzleY, playerZ + 0.9f, vx, vy, speed, dmg, currentWeapon, isCrit)
+            fireProjectile(true, playerX + 0.42f, muzzleY, playerZ + 0.9f, vx, vy, speed, dmg, currentWeapon, isCrit)
+            val wpL = trackSpline.toWorldPos(playerZ + 1.2f, playerX - 0.42f, muzzleY, activeBranchIndex)
+            val wpR = trackSpline.toWorldPos(playerZ + 1.2f, playerX + 0.42f, muzzleY, activeBranchIndex)
+            addPointLight(wpR[0], wpR[1], wpR[2], c[0], c[1], c[2], 5.2f, 9f)
+            spawnBurstWorld(wpL[0], wpL[1], wpL[2], 5, c[0], c[1], c[2], 3.8f)
+            spawnBurstWorld(wpR[0], wpR[1], wpR[2], 5, c[0], c[1], c[2], 3.8f)
+        } else {
+            fireProjectile(true, playerX + 0.38f, muzzleY, playerZ + 1.0f, vx, vy, speed, dmg, currentWeapon, isCrit)
+            val wp = trackSpline.toWorldPos(playerZ + 1.2f, playerX + 0.38f, muzzleY, activeBranchIndex)
+            addPointLight(wp[0], wp[1], wp[2], c[0], c[1], c[2], 5.0f, 8.5f)
+            spawnBurstWorld(wp[0], wp[1], wp[2], 8, c[0], c[1], c[2], 4.0f)
+        }
         feedback?.onShoot(currentWeapon)
     }
 
@@ -844,7 +1010,8 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
         vx: Float, vy: Float, vz: Float,
         damage: Float,
         weapon: WeaponType?,
-        isCrit: Boolean = false
+        isCrit: Boolean = false,
+        customColor: FloatArray? = null
     ) {
         val p = projectiles.firstOrNull { !it.active } ?: return
         p.active = true
@@ -862,7 +1029,8 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             p.isChain = weapon.isChain
             p.isBeam = weapon.isBeam
             p.isMissile = weapon.isMissile
-            p.r = weapon.color[0]; p.g = weapon.color[1]; p.b = weapon.color[2]
+            val col = customColor ?: weapon.color
+            p.r = col[0]; p.g = col[1]; p.b = col[2]
         } else {
             p.radius = 0.48f
             p.splashRadius = 0f
@@ -959,8 +1127,9 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             val magnetRadius = when {
                 magnetTimer > 0f -> 56f
                 ufoTimer > 0f || jetpackTimer > 0f -> 36f
+                hoverbikeTimer > 0f -> 28f
                 else -> 11.0f
-            }
+            } + pet.magnetBonus * pet.magnetBonus
             if (distSq < magnetRadius) {
                 val pull = 12f * dt
                 c.x += dx * pull; c.y += dy * pull; c.z += dz * pull
@@ -1005,6 +1174,11 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                 coinsRun += 120
                 score += 1200L
                 invincibilityTimer = maxOf(invincibilityTimer, 5.0f)
+            }
+            ItemType.HOVERBIKE -> {
+                hoverbikeTimer = 9.0f
+                shieldTimer = maxOf(shieldTimer, 2.5f)
+                score += 250L
             }
         }
     }
@@ -1329,6 +1503,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             e.isDying = true
             e.deathTimer = 0f
             enemiesDefeatedRun++
+            runEnemyKills[e.type] = (runEnemyKills[e.type] ?: 0) + 1
             combo++
             comboTimer = 4.0f
             val tierBonus = when (e.type.tier) {
@@ -1365,6 +1540,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             boss.hp = 0f
             boss.active = false
             bossesDefeatedRun++
+            runBossKills[boss.type] = (runBossKills[boss.type] ?: 0) + 1
             bossRushStage++
             score += 4500L
             gemsRun += 15
@@ -1400,6 +1576,13 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             invulnTimer = 0.45f
             cameraShake = maxOf(cameraShake, 0.25f)
             spawnBurstTrack(playerZ, playerX, playerY + 1f, 16, 0.2f, 0.9f, 1f, 6f)
+            return
+        }
+        if (pet != PetId.NONE && petShieldCooldown <= 0f) {
+            petShieldCooldown = pet.shieldCooldown
+            invulnTimer = 0.7f
+            cameraShake = maxOf(cameraShake, 0.2f)
+            spawnBurstTrack(playerZ, playerX, playerY + 1.2f, 20, pet.glowColor, 6.5f)
             return
         }
         invulnTimer = 0.65f
@@ -1523,7 +1706,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
                 ItemType.REGEN_CORE, ItemType.MINI_DRONE, ItemType.UFO_TRANSFORM,
                 ItemType.TIME_FREEZE, ItemType.INVINCIBILITY, ItemType.RAINBOW_CORE,
                 ItemType.MISSILE_PACK, ItemType.WEAPON_UPGRADE, ItemType.MAGNET_CORE,
-                ItemType.DIVINE_RELIC
+                ItemType.DIVINE_RELIC, ItemType.HOVERBIKE
             )
             spawnCollectible(powerPool[rng.nextInt(powerPool.size)], LANES[pLane], 0.95f, z + 4f)
         }
@@ -1698,6 +1881,7 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
     fun snapshot(fps: Int): HudSnapshot {
         val activePower = when {
             ufoTimer > 0f -> "UFO (${ufoTimer.toInt() + 1}s)"
+            hoverbikeTimer > 0f -> "HOVERBIKE (${hoverbikeTimer.toInt() + 1}s)"
             invincibilityTimer > 0f -> "INVINCIBLE (${invincibilityTimer.toInt() + 1}s)"
             jetpackTimer > 0f -> "JETPACK (${jetpackTimer.toInt() + 1}s)"
             timeFreezeTimer > 0f -> "TIME FREEZE (${timeFreezeTimer.toInt() + 1}s)"
@@ -1733,6 +1917,9 @@ class GameWorld(private val feedback: GameFeedbackListener? = null) {
             skillCharge = skillCharge,
             dashCooldown = dashCooldown,
             activeShieldTime = shieldTimer,
+            hoverbikeTime = hoverbikeTimer,
+            petName = if (pet == PetId.NONE) "" else pet.displayName,
+            petShieldReady = pet != PetId.NONE && petShieldCooldown <= 0f,
             activePowerLabel = activePower,
             bossActive = boss.active,
             bossName = boss.type.displayName,

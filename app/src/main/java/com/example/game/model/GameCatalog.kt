@@ -72,6 +72,47 @@ enum class AuraId(val displayName: String, val color: FloatArray) {
     RAINBOW_PRISM("Rainbow Prism", floatArrayOf(0.95f, 0.30f, 0.90f))
 }
 
+enum class PetId(
+    val displayName: String,
+    val title: String,
+    val abilityDesc: String,
+    val unlockCoins: Int,
+    val primaryColor: FloatArray,
+    val glowColor: FloatArray,
+    val fireInterval: Float,
+    val magnetBonus: Float,
+    val shieldCooldown: Float
+) {
+    NONE("No Companion", "Solo Runner", "Run without drone companion", 0, floatArrayOf(0.3f, 0.3f, 0.3f), floatArrayOf(0f, 0f, 0f), 99f, 0f, 999f),
+    CYBER_OWL(
+        "Aegis Owl", "3D Cyber-Owl Companion",
+        "Auto-fires cyan plasma bolts & +3m coin magnet",
+        0, floatArrayOf(0.24f, 0.56f, 0.88f), floatArrayOf(0.0f, 0.95f, 1.0f), 1.45f, 3.0f, 18f
+    ),
+    SOLAR_DRAGON(
+        "Ignis Drake", "3D Mini Solar Dragon",
+        "Fires piercing solar bolts & +12% weapon crit chance",
+        900, floatArrayOf(0.94f, 0.32f, 0.14f), floatArrayOf(1.0f, 0.78f, 0.15f), 1.25f, 2.5f, 16f
+    ),
+    STAR_SPRITE(
+        "Lumia Sprite", "3D Crystal Guardian",
+        "Periodic HP/Armor heal pulse & +5m wide magnet",
+        1500, floatArrayOf(0.55f, 0.88f, 1.0f), floatArrayOf(0.88f, 0.42f, 1.0f), 1.75f, 5.0f, 14f
+    ),
+    MECHA_POD(
+        "Valkyrie Pod", "3D Armored Interceptor",
+        "Twin rapid laser fire & deflects 1 hit every 12s",
+        2200, floatArrayOf(0.26f, 0.30f, 0.42f), floatArrayOf(0.25f, 1.0f, 0.65f), 0.95f, 3.5f, 12f
+    )
+}
+
+enum class CodexCategory(val label: String) {
+    HEROES("HEROES"),
+    VEHICLES_PETS("3D PETS & BIKE"),
+    ENEMIES("17 ENEMIES"),
+    BOSSES("7 BOSSES")
+}
+
 enum class WeaponType(
     val displayName: String,
     val baseDamage: Float,
@@ -250,7 +291,8 @@ enum class ItemType(val displayName: String, val color: FloatArray, val isRecove
     MISSILE_PACK("Missile Pack", floatArrayOf(1.0f, 0.45f, 0.12f)),
     WEAPON_UPGRADE("Weapon Upgrade", floatArrayOf(0.12f, 0.95f, 0.72f)),
     MAGNET_CORE("Magnet Core", floatArrayOf(0.35f, 0.65f, 1.0f)),
-    DIVINE_RELIC("Rare Divine Item", floatArrayOf(1.0f, 0.88f, 0.32f), isRecovery = true)
+    DIVINE_RELIC("Rare Divine Item", floatArrayOf(1.0f, 0.88f, 0.32f), isRecovery = true),
+    HOVERBIKE("Hoverbike Turbo", floatArrayOf(0.0f, 0.96f, 1.0f))
 }
 
 enum class EnemyTier { LIGHT, HEAVY, ELITE }
@@ -507,6 +549,9 @@ data class HudSnapshot(
     val skillCharge: Float = 1f,
     val dashCooldown: Float = 0f,
     val activeShieldTime: Float = 0f,
+    val hoverbikeTime: Float = 0f,
+    val petName: String = "",
+    val petShieldReady: Boolean = false,
     val activePowerLabel: String = "",
     val bossActive: Boolean = false,
     val bossName: String = "",

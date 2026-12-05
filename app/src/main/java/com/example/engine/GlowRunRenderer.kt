@@ -6,6 +6,7 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.example.game.GameWorld
 import com.example.game.model.ArenaStyle
+import com.example.game.model.CodexCategory
 import com.example.game.model.GraphicsConfig
 import com.example.game.model.GraphicsPreset
 import com.example.game.model.TimeOfDay
@@ -57,6 +58,10 @@ class GlowRunRenderer(
     private lateinit var torusMesh: Mesh
     private lateinit var wingMesh: Mesh
     private lateinit var gearMesh: Mesh
+    private lateinit var hoverbikeBodyMesh: Mesh
+    private lateinit var pedestalMesh: Mesh
+    private lateinit var muzzleStarMesh: Mesh
+    private lateinit var crystalClusterMesh: Mesh
     private lateinit var dynamicTrackMesh: DynamicTrackMesh
     private lateinit var ridgeInstMesh: Mesh
     private lateinit var quadMesh: Mesh
@@ -145,12 +150,27 @@ class GlowRunRenderer(
         torusMesh = MeshBuilder.createTorus(0.45f, 0.12f, 22, 10)
         wingMesh = MeshBuilder.createWingBladeMesh()
         gearMesh = MeshBuilder.createGearBladeMesh()
+        hoverbikeBodyMesh = MeshBuilder.createHoverbikeBodyMesh()
+        pedestalMesh = MeshBuilder.createPedestalMesh()
+        muzzleStarMesh = MeshBuilder.createMuzzleStarMesh()
+        crystalClusterMesh = MeshBuilder.createCrystalClusterMesh()
         dynamicTrackMesh = DynamicTrackMesh().also { it.initGl() }
         ridgeInstMesh = MeshBuilder.createTerrainRidge(true)
         quadMesh = MeshBuilder.createQuad()
         setupParticleVao()
 
-        charRenderer = CharacterMeshRenderer(boxMesh, sphereMesh, cylinderMesh, coneMesh, torusMesh)
+        charRenderer = CharacterMeshRenderer(
+            boxMesh = boxMesh,
+            sphereMesh = sphereMesh,
+            capsuleMesh = capsuleMesh,
+            cylinderMesh = cylinderMesh,
+            coneMesh = coneMesh,
+            torusMesh = torusMesh,
+            wingMesh = wingMesh,
+            hoverbikeBodyMesh = hoverbikeBodyMesh,
+            muzzleStarMesh = muzzleStarMesh,
+            crystalClusterMesh = crystalClusterMesh
+        )
         bossAndEnemyRenderer = BossAndEnemyRenderer(
             boxMesh, sphereMesh, capsuleMesh, cylinderMesh, coneMesh, torusMesh, wingMesh, gearMesh
         )
@@ -340,7 +360,7 @@ class GlowRunRenderer(
                 TimeOfDay.NOON -> 1.3f
                 TimeOfDay.SUNSET -> 2.3f
                 TimeOfDay.NIGHT -> 3.6f
-                else -> 1.0f
+                TimeOfDay.AUTO_CYCLE -> 1.0f
             }
         }
         val sunElev = (0.28f + 0.55f * sin(cyclePhase)).coerceAtLeast(0.14f)
@@ -362,7 +382,7 @@ class GlowRunRenderer(
         val lodDist = graphicsConfig.lodDistance.coerceIn(70f, 170f)
         dynamicTrackMesh.updateForPlayer(gameWorld.trackSpline, gameWorld.playerZ, lodDist)
 
-        // Camera setup following 3D spline tangent, bank & boss intro framing
+        // Camera setup following 3D spline tangent, bank, Hoverbike sprint & interactive Codex orbit
         var camX: Float
         var camY: Float
         var camZ: Float
@@ -374,7 +394,29 @@ class GlowRunRenderer(
         var camUpZ = 0f
 
         val splineFrame = gameWorld.trackSpline.sample(gameWorld.playerZ, gameWorld.activeBranchIndex)
-        if (gameWorld.isHubPreview) {
+        if (gameWorld.isCodexPreview) {
+            val baseDist = when (gameWorld.codexCategory) {
+                CodexCategory.BOSSES -> 7.2f
+                CodexCategory.ENEMIES -> 4.3f * gameWorld.codexEnemy.scale.coerceAtLeast(1f)
+                CodexCategory.VEHICLES_PETS -> if (gameWorld.codexShowHoverbike) 4.2f else 3.6f
+                CodexCategory.HEROES -> 3.6f
+            }
+            val orbitDist = baseDist / gameWorld.codexZoom.coerceIn(0.55f, 2.2f)
+            val targetH = when (gameWorld.codexCategory) {
+                CodexCategory.BOSSES -> 1.85f
+                CodexCategory.ENEMIES -> 1.0f
+                CodexCategory.VEHICLES_PETS -> 0.85f
+                CodexCategory.HEROES -> 0.95f
+            }
+            val cp = cos(gameWorld.codexPitch)
+            val sp = sin(gameWorld.codexPitch)
+            camX = sin(gameWorld.codexYaw) * cp * orbitDist
+            camY = targetH + sp * orbitDist
+            camZ = cos(gameWorld.codexYaw) * cp * orbitDist
+            lookX = 0f
+            lookY = targetH
+            lookZ = 0f
+        } else if (gameWorld.isHubPreview) {
             val orbit = gameWorld.worldTime * 0.45f
             camX = splineFrame.x + sin(orbit) * 3.1f
             camY = splineFrame.y + 1.65f
@@ -385,8 +427,10 @@ class GlowRunRenderer(
         } else {
             val speedFovBoost = ((gameWorld.forwardSpeed - 16f) * 0.45f).coerceIn(0f, 12f)
             val bossIntroActive = gameWorld.boss.active && gameWorld.boss.introTimer > 0f
-            val camBack = (if (bossIntroActive) 9.4f else 6.8f) + speedFovBoost * 0.08f
-            val camHeight = (if (bossIntroActive) 4.45f else 3.15f) + (if (gameWorld.slideTimer > 0f) -0.35f else 0f)
+            val bikeCamExtra = if (gameWorld.hoverbikeTimer > 0f) 1.25f else 0f
+            val camBack = (if (bossIntroActive) 9.4f else 6.8f + bikeCamExtra) + speedFovBoost * 0.08f
+            val camHeight = (if (bossIntroActive) 4.45f else 3.15f + (if (gameWorld.hoverbikeTimer > 0f) 0.35f else 0f)) +
+                (if (gameWorld.slideTimer > 0f && gameWorld.hoverbikeTimer <= 0f) -0.35f else 0f)
             val lateralCam = gameWorld.playerX * 0.74f
 
             camX = splineFrame.x + splineFrame.rightX * lateralCam + splineFrame.upX * (gameWorld.playerY + camHeight) - splineFrame.fwdX * camBack
@@ -416,7 +460,11 @@ class GlowRunRenderer(
             }
         }
 
-        val fov = if (gameWorld.isHubPreview) 48f else (60f + ((gameWorld.forwardSpeed - 16f) * 0.55f).coerceIn(0f, 14f))
+        val fov = when {
+            gameWorld.isCodexPreview -> 46f
+            gameWorld.isHubPreview -> 48f
+            else -> 60f + ((gameWorld.forwardSpeed - 16f) * 0.55f).coerceIn(0f, 15f) + (if (gameWorld.hoverbikeTimer > 0f) 4f else 0f)
+        }
         Matrix.perspectiveM(projMat, 0, fov, screenW.toFloat() / screenH.toFloat(), 0.2f, 220f)
         Matrix.setLookAtM(viewMat, 0, camX, camY, camZ, lookX, lookY, lookZ, camUpX, camUpY, camUpZ)
         Matrix.multiplyMM(viewProjMat, 0, projMat, 0, viewMat, 0)
@@ -425,8 +473,12 @@ class GlowRunRenderer(
         viewNoTransMat[12] = 0f; viewNoTransMat[13] = 0f; viewNoTransMat[14] = 0f
         Matrix.multiplyMM(viewProjNoTransMat, 0, projMat, 0, viewNoTransMat, 0)
 
-        // Light Space Matrix centered around spline ahead of player
-        val focusWp = gameWorld.trackSpline.toWorldPos(gameWorld.playerZ + 18f, gameWorld.playerX, gameWorld.playerY, gameWorld.activeBranchIndex)
+        // Light Space Matrix centered around Codex stage OR spline ahead of player
+        val focusWp = if (gameWorld.isCodexPreview) {
+            floatArrayOf(0f, 1.2f, 0f)
+        } else {
+            gameWorld.trackSpline.toWorldPos(gameWorld.playerZ + 18f, gameWorld.playerX, gameWorld.playerY, gameWorld.activeBranchIndex)
+        }
         Matrix.setLookAtM(
             lightViewMat, 0,
             focusWp[0] + sunDir[0] * 34f, focusWp[1] + sunDir[1] * 38f, focusWp[2] + sunDir[2] * 34f,
@@ -438,8 +490,8 @@ class GlowRunRenderer(
 
         val minZ = gameWorld.playerZ - 16f
         val maxZ = gameWorld.playerZ + lodDist
-        val (propACount, propBCount, ridgeCount) = buildSceneryBatches(w, minZ, maxZ)
-        val collectibleCount = buildCollectibleBatch(minZ, maxZ)
+        val (propACount, propBCount, ridgeCount) = if (gameWorld.isCodexPreview) Triple(0, 0, 0) else buildSceneryBatches(w, minZ, maxZ)
+        val collectibleCount = if (gameWorld.isCodexPreview) 0 else buildCollectibleBatch(minZ, maxZ)
 
         // PASS 1: SHADOW MAP PASS
         if (shadowRes > 0 && shadowFbo != 0) {
@@ -450,17 +502,21 @@ class GlowRunRenderer(
 
             shadowProg.use()
             shadowProg.setMat4("uLightSpaceMatrix", lightSpaceMat)
-            charRenderer.drawPlayer(gameWorld, shadowProg, true)
-            drawObstaclesAndActors(shadowProg, isShadow = true, maxS = maxZ)
-            if (gameWorld.boss.active) {
-                bossAndEnemyRenderer.drawBoss(gameWorld.boss, gameWorld.trackSpline, shadowProg, true)
-            }
+            if (gameWorld.isCodexPreview) {
+                drawCodexStage(shadowProg, isShadow = true, w = w)
+            } else {
+                charRenderer.drawPlayer(gameWorld, shadowProg, true)
+                drawObstaclesAndActors(shadowProg, isShadow = true, maxS = maxZ)
+                if (gameWorld.boss.active) {
+                    bossAndEnemyRenderer.drawBoss(gameWorld.boss, gameWorld.trackSpline, shadowProg, true)
+                }
 
-            if (propACount > 0 || propBCount > 0) {
-                shadowInstProg.use()
-                shadowInstProg.setMat4("uLightSpaceMatrix", lightSpaceMat)
-                if (propACount > 0) boxInstMesh.drawInstanced(instPropsA, propACount)
-                if (propBCount > 0) coneInstMesh.drawInstanced(instPropsB, propBCount)
+                if (propACount > 0 || propBCount > 0) {
+                    shadowInstProg.use()
+                    shadowInstProg.setMat4("uLightSpaceMatrix", lightSpaceMat)
+                    if (propACount > 0) boxInstMesh.drawInstanced(instPropsA, propACount)
+                    if (propBCount > 0) coneInstMesh.drawInstanced(instPropsB, propBCount)
+                }
             }
             GLES30.glCullFace(GLES30.GL_BACK)
         }
@@ -478,74 +534,82 @@ class GlowRunRenderer(
 
         val numLights = gatherPointLights()
 
-        // 2a. Render PBR Non-Instanced Geometry (Dynamic Spline Track, Supports, Arena Landmarks, Player, Obstacles, Enemies, Boss, Projectiles)
+        // 2a. Render PBR Non-Instanced Geometry
         pbrProg.use()
         bindSceneLightingUniforms(pbrProg, w, camX, camY, camZ, sunDir, sunColor, ambientSky, numLights)
         pbrProg.setInt("uHasAlbedoMap", 0)
         pbrProg.setInt("uHasNormalMap", 0)
 
-        // Dynamic 3D Spline Track Mesh (already in world coordinates)
-        Matrix.setIdentityM(modelMat, 0)
-        pbrProg.setMat4("uModel", modelMat)
-        pbrProg.setVec3("uAlbedo", w.trackColor)
-        pbrProg.setFloat("uMetallic", w.metallic)
-        pbrProg.setFloat("uRoughness", w.roughness)
-        pbrProg.setVec3("uEmissive", w.accentGlow)
-        pbrProg.setFloat("uEmissiveStrength", 0.74f)
-        pbrProg.setInt("uMaterialMode", 1)
-        pbrProg.setVec4("uColorTint", 1f, 1f, 1f, 1f)
-        dynamicTrackMesh.draw()
+        if (gameWorld.isCodexPreview) {
+            drawCodexStage(pbrProg, isShadow = false, w = w)
+        } else {
+            // Dynamic 3D Spline Track Mesh (already in world coordinates)
+            Matrix.setIdentityM(modelMat, 0)
+            pbrProg.setMat4("uModel", modelMat)
+            pbrProg.setVec3("uAlbedo", w.trackColor)
+            pbrProg.setFloat("uMetallic", w.metallic)
+            pbrProg.setFloat("uRoughness", w.roughness)
+            pbrProg.setVec3("uEmissive", w.accentGlow)
+            pbrProg.setFloat("uEmissiveStrength", 0.74f)
+            pbrProg.setInt("uMaterialMode", 1)
+            pbrProg.setVec4("uColorTint", 1f, 1f, 1f, 1f)
+            dynamicTrackMesh.draw()
 
-        // Track Support Pylons (Elevated Bridges / Spirals) & Dedicated Arena Landmarks
-        drawTrackSupportsAndArenaLandmarks(pbrProg, w, minZ, maxZ)
+            if (gameWorld.isHubPreview) {
+                drawHubPedestal(pbrProg, w)
+            }
 
-        charRenderer.drawPlayer(gameWorld, pbrProg, false)
-        drawObstaclesAndActors(pbrProg, isShadow = false, maxS = maxZ)
-        if (gameWorld.boss.active) {
-            bossAndEnemyRenderer.drawBoss(gameWorld.boss, gameWorld.trackSpline, pbrProg, false)
-        }
+            // Track Support Pylons (Elevated Bridges / Spirals) & Dedicated Arena Landmarks
+            drawTrackSupportsAndArenaLandmarks(pbrProg, w, minZ, maxZ)
 
-        // 2b. Render Instanced Scenery, Terrain Ridges & Collectibles
-        pbrInstProg.use()
-        bindSceneLightingUniforms(pbrInstProg, w, camX, camY, camZ, sunDir, sunColor, ambientSky, numLights)
-        pbrInstProg.setInt("uHasAlbedoMap", 0)
-        pbrInstProg.setInt("uHasNormalMap", 0)
+            charRenderer.drawPlayer(gameWorld, pbrProg, false)
+            drawObstaclesAndActors(pbrProg, isShadow = false, maxS = maxZ)
+            if (gameWorld.boss.active) {
+                bossAndEnemyRenderer.drawBoss(gameWorld.boss, gameWorld.trackSpline, pbrProg, false)
+            }
 
-        if (ridgeCount > 0) {
-            pbrInstProg.setVec3("uAlbedo", w.groundColor)
-            pbrInstProg.setFloat("uMetallic", 0.14f)
-            pbrInstProg.setFloat("uRoughness", 0.78f)
-            pbrInstProg.setVec3("uEmissive", w.accentGlow)
-            pbrInstProg.setFloat("uEmissiveStrength", 0.08f)
-            pbrInstProg.setInt("uMaterialMode", 3)
-            ridgeInstMesh.drawInstanced(instRidges, ridgeCount)
-        }
-        if (propACount > 0) {
-            pbrInstProg.setVec3("uAlbedo", floatArrayOf(0.84f, 0.87f, 0.94f))
-            pbrInstProg.setFloat("uMetallic", w.metallic)
-            pbrInstProg.setFloat("uRoughness", 0.34f)
-            pbrInstProg.setVec3("uEmissive", w.accentGlow)
-            pbrInstProg.setFloat("uEmissiveStrength", 0.32f)
-            pbrInstProg.setInt("uMaterialMode", 0)
-            boxInstMesh.drawInstanced(instPropsA, propACount)
-        }
-        if (propBCount > 0) {
-            pbrInstProg.setVec3("uAlbedo", floatArrayOf(0.95f, 0.95f, 1f))
-            pbrInstProg.setFloat("uMetallic", 0.45f)
-            pbrInstProg.setFloat("uRoughness", 0.18f)
-            pbrInstProg.setVec3("uEmissive", w.accentGlow)
-            pbrInstProg.setFloat("uEmissiveStrength", 0.64f)
-            pbrInstProg.setInt("uMaterialMode", 2)
-            coneInstMesh.drawInstanced(instPropsB, propBCount)
-        }
-        if (collectibleCount > 0) {
-            pbrInstProg.setVec3("uAlbedo", floatArrayOf(1f, 1f, 1f))
-            pbrInstProg.setFloat("uMetallic", 0.85f)
-            pbrInstProg.setFloat("uRoughness", 0.14f)
-            pbrInstProg.setVec3("uEmissive", w.accentGlow)
-            pbrInstProg.setFloat("uEmissiveStrength", 0.74f)
-            pbrInstProg.setInt("uMaterialMode", 2)
-            sphereInstMesh.drawInstanced(instCollectibles, collectibleCount)
+            // 2b. Render Instanced Scenery, Terrain Ridges & Collectibles
+            pbrInstProg.use()
+            bindSceneLightingUniforms(pbrInstProg, w, camX, camY, camZ, sunDir, sunColor, ambientSky, numLights)
+            pbrInstProg.setInt("uHasAlbedoMap", 0)
+            pbrInstProg.setInt("uHasNormalMap", 0)
+
+            if (ridgeCount > 0) {
+                pbrInstProg.setVec3("uAlbedo", w.groundColor)
+                pbrInstProg.setFloat("uMetallic", 0.14f)
+                pbrInstProg.setFloat("uRoughness", 0.78f)
+                pbrInstProg.setVec3("uEmissive", w.accentGlow)
+                pbrInstProg.setFloat("uEmissiveStrength", 0.08f)
+                pbrInstProg.setInt("uMaterialMode", 3)
+                ridgeInstMesh.drawInstanced(instRidges, ridgeCount)
+            }
+            if (propACount > 0) {
+                pbrInstProg.setVec3("uAlbedo", floatArrayOf(0.84f, 0.87f, 0.94f))
+                pbrInstProg.setFloat("uMetallic", w.metallic)
+                pbrInstProg.setFloat("uRoughness", 0.34f)
+                pbrInstProg.setVec3("uEmissive", w.accentGlow)
+                pbrInstProg.setFloat("uEmissiveStrength", 0.32f)
+                pbrInstProg.setInt("uMaterialMode", 0)
+                boxInstMesh.drawInstanced(instPropsA, propACount)
+            }
+            if (propBCount > 0) {
+                pbrInstProg.setVec3("uAlbedo", floatArrayOf(0.95f, 0.95f, 1f))
+                pbrInstProg.setFloat("uMetallic", 0.45f)
+                pbrInstProg.setFloat("uRoughness", 0.18f)
+                pbrInstProg.setVec3("uEmissive", w.accentGlow)
+                pbrInstProg.setFloat("uEmissiveStrength", 0.64f)
+                pbrInstProg.setInt("uMaterialMode", 2)
+                coneInstMesh.drawInstanced(instPropsB, propBCount)
+            }
+            if (collectibleCount > 0) {
+                pbrInstProg.setVec3("uAlbedo", floatArrayOf(1f, 1f, 1f))
+                pbrInstProg.setFloat("uMetallic", 0.85f)
+                pbrInstProg.setFloat("uRoughness", 0.14f)
+                pbrInstProg.setVec3("uEmissive", w.accentGlow)
+                pbrInstProg.setFloat("uEmissiveStrength", 0.74f)
+                pbrInstProg.setInt("uMaterialMode", 2)
+                sphereInstMesh.drawInstanced(instCollectibles, collectibleCount)
+            }
         }
 
         // 2c. Sky Dome & Aurora
@@ -657,13 +721,25 @@ class GlowRunRenderer(
     private fun gatherPointLights(): Int {
         val maxLights = graphicsConfig.maxDynamicLights.coerceIn(1, 8)
         var count = 0
-        val wc = gameWorld.currentWeapon.color
-        val pPos = gameWorld.trackSpline.toWorldPos(
-            gameWorld.playerZ + 1.0f, gameWorld.playerX, gameWorld.playerY + 1.4f, gameWorld.activeBranchIndex
-        )
+        val wc = if (gameWorld.isCodexPreview) {
+            when (gameWorld.codexCategory) {
+                CodexCategory.HEROES -> gameWorld.currentWeapon.color
+                CodexCategory.VEHICLES_PETS -> if (gameWorld.codexShowHoverbike) gameWorld.currentWeapon.color else gameWorld.codexPet.glowColor
+                CodexCategory.ENEMIES -> gameWorld.codexEnemy.accentColor
+                CodexCategory.BOSSES -> gameWorld.codexBoss.glowColor
+            }
+        } else gameWorld.currentWeapon.color
+
+        val pPos = if (gameWorld.isCodexPreview) {
+            floatArrayOf(0f, 1.5f, 1.4f)
+        } else {
+            gameWorld.trackSpline.toWorldPos(
+                gameWorld.playerZ + 1.0f, gameWorld.playerX, gameWorld.playerY + 1.4f, gameWorld.activeBranchIndex
+            )
+        }
         lightPosArr[0] = pPos[0]; lightPosArr[1] = pPos[1]; lightPosArr[2] = pPos[2]
         lightColArr[0] = wc[0]; lightColArr[1] = wc[1]; lightColArr[2] = wc[2]
-        lightIntArr[0] = 2.2f
+        lightIntArr[0] = if (gameWorld.muzzleFlashTimer > 0f) 5.2f else 2.2f
         count++
 
         for (l in gameWorld.pointLights) {
@@ -678,6 +754,91 @@ class GlowRunRenderer(
             count++
         }
         return count
+    }
+
+    private fun drawHubPedestal(shader: ShaderProgram, w: WorldId) {
+        val f = gameWorld.trackSpline.sample(gameWorld.playerZ, gameWorld.activeBranchIndex)
+        Matrix.setIdentityM(modelMat, 0)
+        Matrix.translateM(modelMat, 0, f.x, f.y - 0.02f, f.z)
+        shader.setMat4("uModel", modelMat)
+        shader.setVec3("uAlbedo", floatArrayOf(0.16f, 0.20f, 0.28f))
+        shader.setFloat("uMetallic", 0.85f)
+        shader.setFloat("uRoughness", 0.22f)
+        shader.setVec3("uEmissive", w.accentGlow)
+        shader.setFloat("uEmissiveStrength", 0.65f)
+        shader.setInt("uMaterialMode", 0)
+        shader.setVec4("uColorTint", 1f, 1f, 1f, 1f)
+        shader.setInt("uHasAlbedoMap", 0)
+        shader.setInt("uHasNormalMap", 0)
+        pedestalMesh.draw()
+    }
+
+    private fun drawCodexStage(shader: ShaderProgram, isShadow: Boolean, w: WorldId) {
+        val accent = when (gameWorld.codexCategory) {
+            CodexCategory.HEROES -> gameWorld.currentWeapon.color
+            CodexCategory.VEHICLES_PETS -> if (gameWorld.codexShowHoverbike) floatArrayOf(0f, 0.96f, 1f) else gameWorld.codexPet.glowColor
+            CodexCategory.ENEMIES -> gameWorld.codexEnemy.accentColor
+            CodexCategory.BOSSES -> gameWorld.codexBoss.glowColor
+        }
+        val daisScale = when (gameWorld.codexCategory) {
+            CodexCategory.BOSSES -> 2.15f
+            CodexCategory.VEHICLES_PETS -> if (gameWorld.codexShowHoverbike) 1.45f else 1.15f
+            else -> 1.18f
+        }
+        Matrix.setIdentityM(modelMat, 0)
+        Matrix.scaleM(modelMat, 0, daisScale, 1.0f, daisScale)
+        shader.setMat4("uModel", modelMat)
+        if (!isShadow) {
+            shader.setVec3("uAlbedo", floatArrayOf(0.15f, 0.18f, 0.26f))
+            shader.setFloat("uMetallic", 0.88f)
+            shader.setFloat("uRoughness", 0.20f)
+            shader.setVec3("uEmissive", accent)
+            shader.setFloat("uEmissiveStrength", 0.55f)
+            shader.setInt("uMaterialMode", 0)
+            shader.setVec4("uColorTint", 1f, 1f, 1f, 1f)
+            shader.setInt("uHasAlbedoMap", 0)
+            shader.setInt("uHasNormalMap", 0)
+        }
+        pedestalMesh.draw()
+
+        if (!isShadow) {
+            Matrix.setIdentityM(modelMat, 0)
+            Matrix.translateM(modelMat, 0, 0f, 0.03f, 0f)
+            Matrix.rotateM(modelMat, 0, gameWorld.worldTime * 35f, 0f, 1f, 0f)
+            Matrix.scaleM(modelMat, 0, daisScale * 2.25f, 0.24f, daisScale * 2.25f)
+            shader.setMat4("uModel", modelMat)
+            shader.setVec3("uAlbedo", accent)
+            shader.setFloat("uMetallic", 0.4f)
+            shader.setFloat("uRoughness", 0.12f)
+            shader.setVec3("uEmissive", accent)
+            shader.setFloat("uEmissiveStrength", if (gameWorld.codexActionTimer > 0f) 2.4f else 1.35f)
+            torusMesh.draw()
+        }
+
+        when (gameWorld.codexCategory) {
+            CodexCategory.HEROES -> charRenderer.drawHeroCodex(gameWorld, shader, isShadow)
+            CodexCategory.VEHICLES_PETS -> {
+                if (gameWorld.codexShowHoverbike) {
+                    charRenderer.drawHoverbikeCodex(gameWorld, shader, isShadow)
+                } else {
+                    charRenderer.drawPetCodex(gameWorld, shader, isShadow)
+                }
+            }
+            CodexCategory.ENEMIES -> bossAndEnemyRenderer.drawEnemyAtOrigin(
+                type = gameWorld.codexEnemy,
+                animPhase = gameWorld.worldTime * 3.5f,
+                actionTimer = gameWorld.codexActionTimer,
+                shader = shader,
+                isShadow = isShadow
+            )
+            CodexCategory.BOSSES -> bossAndEnemyRenderer.drawBossAtOrigin(
+                type = gameWorld.codexBoss,
+                animTime = gameWorld.boss.animTime,
+                actionTimer = gameWorld.codexActionTimer,
+                shader = shader,
+                isShadow = isShadow
+            )
+        }
     }
 
     private fun drawTrackSupportsAndArenaLandmarks(pbrProg: ShaderProgram, w: WorldId, minS: Float, maxS: Float) {

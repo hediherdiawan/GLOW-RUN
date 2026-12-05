@@ -5,12 +5,15 @@ import androidx.room.Room
 import com.example.game.model.AiSettings
 import com.example.game.model.AuraId
 import com.example.game.model.BackpackId
+import com.example.game.model.BossType
 import com.example.game.model.CharacterId
 import com.example.game.model.ControlSettings
 import com.example.game.model.CostumeId
+import com.example.game.model.EnemyType
 import com.example.game.model.GameMode
 import com.example.game.model.GraphicsConfig
 import com.example.game.model.GraphicsPreset
+import com.example.game.model.PetId
 import com.example.game.model.TimeOfDay
 import com.example.game.model.WeaponType
 import com.example.game.model.WorldId
@@ -27,6 +30,8 @@ data class PlayerProgress(
     val selectedCostume: CostumeId = CostumeId.CLASSIC,
     val selectedBackpack: BackpackId = BackpackId.AERO_PACK,
     val selectedAura: AuraId = AuraId.CYAN_PULSE,
+    val selectedPet: PetId = PetId.CYBER_OWL,
+    val unlockedPets: Set<PetId> = setOf(PetId.CYBER_OWL, PetId.NONE),
     val selectedWeapon: WeaponType = WeaponType.PLASMA_BLASTER,
     val selectedWorld: WorldId = WorldId.NEON_CYBER_CITY,
     val selectedMode: GameMode = GameMode.ENDLESS_RUN,
@@ -38,6 +43,8 @@ data class PlayerProgress(
     val bestDistance: Int = 0,
     val totalBossesDefeated: Int = 0,
     val totalEnemiesDefeated: Int = 0,
+    val enemyDefeatCounts: Map<EnemyType, Int> = emptyMap(),
+    val bossDefeatCounts: Map<BossType, Int> = emptyMap(),
     val unlockedAchievements: Set<String> = emptySet(),
     val dailyStreak: Int = 0,
     val lastDailyClaimEpochDay: Long = 0L
@@ -98,7 +105,9 @@ class GameRepository(context: Context) {
         gems: Int,
         xpGained: Int,
         bossesDefeated: Int,
-        enemiesDefeated: Int
+        enemiesDefeated: Int,
+        enemyKills: Map<EnemyType, Int> = emptyMap(),
+        bossKills: Map<BossType, Int> = emptyMap()
     ) {
         updateProgress { p ->
             val newXp = p.xp + xpGained
@@ -111,6 +120,11 @@ class GameRepository(context: Context) {
             if (p.totalEnemiesDefeated + enemiesDefeated >= 50) newAchievements.add("SHARPSHOOTER")
             if (score >= 10000L) newAchievements.add("GLOW_LEGEND")
 
+            val updatedEnemyCounts = p.enemyDefeatCounts.toMutableMap()
+            for ((k, v) in enemyKills) updatedEnemyCounts[k] = (updatedEnemyCounts[k] ?: 0) + v
+            val updatedBossCounts = p.bossDefeatCounts.toMutableMap()
+            for ((k, v) in bossKills) updatedBossCounts[k] = (updatedBossCounts[k] ?: 0) + v
+
             p.copy(
                 xp = newXp,
                 level = newLevel,
@@ -120,6 +134,8 @@ class GameRepository(context: Context) {
                 bestDistance = maxOf(p.bestDistance, distance),
                 totalBossesDefeated = p.totalBossesDefeated + bossesDefeated,
                 totalEnemiesDefeated = p.totalEnemiesDefeated + enemiesDefeated,
+                enemyDefeatCounts = updatedEnemyCounts,
+                bossDefeatCounts = updatedBossCounts,
                 unlockedAchievements = newAchievements
             )
         }
@@ -130,6 +146,12 @@ class GameRepository(context: Context) {
             .mapNotNull { runCatching { CharacterId.valueOf(it.trim()) }.getOrNull() }
             .toSet()
             .ifEmpty { setOf(CharacterId.PIP) }
+        val unlockedPetSet = (unlockedPetsCsv.split(",")
+            .mapNotNull { runCatching { PetId.valueOf(it.trim()) }.getOrNull() }
+            .toSet() + PetId.CYBER_OWL + PetId.NONE)
+        val enemyCounts = parseCountMap(enemyDefeatCountsCsv) { EnemyType.valueOf(it) }
+        val bossCounts = parseCountMap(bossDefeatCountsCsv) { BossType.valueOf(it) }
+
         val weaponCount = WeaponType.entries.size
         val levels = weaponLevelsCsv.split(",")
             .mapNotNull { it.trim().toIntOrNull() }
@@ -152,6 +174,8 @@ class GameRepository(context: Context) {
             selectedCostume = runCatching { CostumeId.valueOf(selectedCostume) }.getOrDefault(CostumeId.CLASSIC),
             selectedBackpack = runCatching { BackpackId.valueOf(selectedBackpack) }.getOrDefault(BackpackId.AERO_PACK),
             selectedAura = runCatching { AuraId.valueOf(selectedAura) }.getOrDefault(AuraId.CYAN_PULSE),
+            selectedPet = runCatching { PetId.valueOf(selectedPet) }.getOrDefault(PetId.CYBER_OWL),
+            unlockedPets = unlockedPetSet,
             selectedWeapon = runCatching { WeaponType.valueOf(selectedWeapon) }.getOrDefault(WeaponType.PLASMA_BLASTER),
             selectedWorld = WorldId.fromSavedName(selectedWorld),
             selectedMode = runCatching { GameMode.valueOf(selectedMode) }.getOrDefault(GameMode.ENDLESS_RUN),
@@ -163,6 +187,8 @@ class GameRepository(context: Context) {
             bestDistance = bestDistance,
             totalBossesDefeated = totalBossesDefeated,
             totalEnemiesDefeated = totalEnemiesDefeated,
+            enemyDefeatCounts = enemyCounts,
+            bossDefeatCounts = bossCounts,
             unlockedAchievements = achievements,
             dailyStreak = dailyStreak,
             lastDailyClaimEpochDay = lastDailyClaimEpochDay
@@ -180,6 +206,8 @@ class GameRepository(context: Context) {
         selectedCostume = selectedCostume.name,
         selectedBackpack = selectedBackpack.name,
         selectedAura = selectedAura.name,
+        selectedPet = selectedPet.name,
+        unlockedPetsCsv = unlockedPets.joinToString(",") { it.name },
         selectedWeapon = selectedWeapon.name,
         selectedWorld = selectedWorld.name,
         selectedMode = selectedMode.name,
@@ -191,10 +219,28 @@ class GameRepository(context: Context) {
         bestDistance = bestDistance,
         totalBossesDefeated = totalBossesDefeated,
         totalEnemiesDefeated = totalEnemiesDefeated,
+        enemyDefeatCountsCsv = enemyDefeatCounts.entries.joinToString(",") { "${it.key.name}:${it.value}" },
+        bossDefeatCountsCsv = bossDefeatCounts.entries.joinToString(",") { "${it.key.name}:${it.value}" },
         unlockedAchievementsCsv = unlockedAchievements.joinToString(","),
         dailyStreak = dailyStreak,
         lastDailyClaimEpochDay = lastDailyClaimEpochDay
     )
+
+    private inline fun <K : Enum<K>> parseCountMap(csv: String, parser: (String) -> K): Map<K, Int> {
+        if (csv.isBlank()) return emptyMap()
+        val result = mutableMapOf<K, Int>()
+        for (entry in csv.split(",")) {
+            val parts = entry.split(":")
+            if (parts.size == 2) {
+                val key = runCatching { parser(parts[0].trim()) }.getOrNull()
+                val count = parts[1].trim().toIntOrNull()
+                if (key != null && count != null && count > 0) {
+                    result[key] = count
+                }
+            }
+        }
+        return result
+    }
 
     private fun GameSettingsEntity.toDomain(): AppSettings = AppSettings(
         graphics = GraphicsConfig(

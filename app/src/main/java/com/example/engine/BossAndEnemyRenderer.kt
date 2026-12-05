@@ -87,12 +87,47 @@ class BossAndEnemyRenderer(
         }
         val accent = if (e.isCharging) floatArrayOf(1f, 0.24f, 0.18f) else e.type.accentColor
         val glowStr = if (e.isCharging) 2.2f else 0.9f
-        val p = e.animPhase
+        drawEnemyBody(e.type, e.animPhase, c, accent, glowStr, shader, isShadow)
+    }
 
-        when (e.type) {
+    fun drawEnemyAtOrigin(
+        type: EnemyType,
+        animPhase: Float,
+        actionTimer: Float,
+        shader: ShaderProgram,
+        isShadow: Boolean
+    ) {
+        Matrix.setIdentityM(mRoot, 0)
+        val sc = type.scale
+        Matrix.scaleM(mRoot, 0, sc, sc, sc)
+        if (actionTimer > 0f) {
+            Matrix.rotateM(mRoot, 0, sin(actionTimer * 10f) * 8f, 0f, 1f, 0f)
+        }
+        val isCharging = actionTimer > 0f
+        val accent = if (isCharging) floatArrayOf(1f, 0.32f, 0.18f) else type.accentColor
+        val glowStr = if (isCharging) 2.8f else 1.15f
+        drawEnemyBody(type, animPhase, type.color, accent, glowStr, shader, isShadow)
+        if (isCharging && !isShadow) {
+            // Live energy attack flare in Codex preview
+            val yMuzzle = if (type.isFlying) 0.72f else 1.25f
+            drawPart(shader, sphereMesh, 0f, yMuzzle, 0.92f, 0.34f, 0.34f, 0.55f,
+                0f, 0f, 0f, floatArrayOf(1f, 1f, 1f), 0.1f, 0.05f, type.accentColor, 3.6f, false)
+        }
+    }
+
+    private fun drawEnemyBody(
+        enemyType: EnemyType,
+        p: Float,
+        c: FloatArray,
+        accent: FloatArray,
+        glowStr: Float,
+        shader: ShaderProgram,
+        isShadow: Boolean
+    ) {
+        when (enemyType) {
             EnemyType.COMBAT_DRONE, EnemyType.FLYING_HEAVY_MECHA -> {
                 val hover = sin(p) * 0.18f
-                val isHeavy = e.type == EnemyType.FLYING_HEAVY_MECHA
+                val isHeavy = enemyType == EnemyType.FLYING_HEAVY_MECHA
                 drawPart(shader, sphereMesh, 0f, 0.55f + hover, 0f, 0.95f, 0.58f, 1.05f, 0f, 0f, 0f,
                     c, 0.82f, 0.22f, accent, 0.2f, isShadow)
                 drawPart(shader, sphereMesh, 0f, 0.56f + hover, 0.45f, 0.34f, 0.30f, 0.22f, 0f, 0f, 0f,
@@ -110,7 +145,7 @@ class BossAndEnemyRenderer(
             }
             EnemyType.ROBOTIC_WOLF, EnemyType.CYBERNETIC_BEAST -> {
                 val stride = sin(p * 2.2f) * 28f
-                val beastLen = if (e.type == EnemyType.CYBERNETIC_BEAST) 1.55f else 1.25f
+                val beastLen = if (enemyType == EnemyType.CYBERNETIC_BEAST) 1.55f else 1.25f
                 // Smooth capsule torso
                 drawPart(shader, capsuleMesh, 0f, 0.72f, 0f, 0.66f, beastLen, 0.62f, 90f, 0f, 0f,
                     c, 0.72f, 0.26f, accent, 0.12f, isShadow)
@@ -198,7 +233,8 @@ class BossAndEnemyRenderer(
                 }
             }
             EnemyType.DIVINE_WARRIOR, EnemyType.CELESTIAL_SENTINEL, EnemyType.WINGED_GUARDIAN -> {
-                val floatY = if (e.type.isFlying) sin(p) * 0.22f + 0.25f else 0f
+                val isFlying = enemyType.isFlying
+                val floatY = if (isFlying) sin(p) * 0.22f + 0.25f else 0f
                 val step = sin(p * 1.8f) * 20f
                 // Sculpted golden/ivory armored silhouette
                 drawPart(shader, goddessTorsoMesh, 0f, 1.08f + floatY, 0f, 0.92f, 0.95f, 0.88f, 0f, 0f, 0f,
@@ -211,7 +247,7 @@ class BossAndEnemyRenderer(
                 drawPart(shader, torusMesh, 0f, 1.98f + floatY, -0.08f, 0.75f, 0.75f, 0.75f, 70f, p * 60f, 0f,
                     warmGold, 0.85f, 0.15f, accent, 1.4f, isShadow)
                 // Wings on Sentinels / Winged Guardians
-                if (e.type != EnemyType.DIVINE_WARRIOR) {
+                if (enemyType != EnemyType.DIVINE_WARRIOR) {
                     val flap = sin(p * 2.2f) * 18f
                     for (s in floatArrayOf(-1f, 1f)) {
                         drawPart(shader, wingMesh, s * 0.30f, 1.25f + floatY, -0.22f, s * 1.45f, 1.15f, 1.15f,
@@ -220,7 +256,7 @@ class BossAndEnemyRenderer(
                 }
                 for (s in floatArrayOf(-1f, 1f)) {
                     drawPart(shader, capsuleMesh, s * 0.22f, 0.42f + floatY, 0f, 0.18f, 0.78f, 0.18f,
-                        if (e.type.isFlying) 12f else (if (s < 0) step else -step), 0f, 0f,
+                        if (isFlying) 12f else (if (s < 0) step else -step), 0f, 0f,
                         silverSteel, 0.82f, 0.22f, zeroEmissive, 0f, isShadow)
                 }
                 // Radiant blade
@@ -229,7 +265,7 @@ class BossAndEnemyRenderer(
             }
             else -> {
                 // Sculpted humanoid mecha: ARMORED_SOLDIER, HEAVY_MECHA_SOLDIER, ARMORED_GUARDIAN, MECHA_KNIGHT, GIANT_MECH_GUARDIAN
-                val isHeavy = e.type.tier != EnemyTier.LIGHT
+                val isHeavy = enemyType.tier != EnemyTier.LIGHT
                 val step = sin(p * 1.9f) * 26f
                 // Sculpted capsule torso + chest core
                 drawPart(shader, capsuleMesh, 0f, 1.08f, 0f, if (isHeavy) 0.88f else 0.68f, 0.92f, 0.58f, 4f, 0f, 0f,
@@ -250,7 +286,7 @@ class BossAndEnemyRenderer(
                     drawPart(shader, capsuleMesh, s * 0.52f, 0.96f, 0.12f, 0.17f, 0.62f, 0.17f,
                         if (s > 0) -62f else (if (s < 0) -step * 0.5f else 0f), 0f, 0f, c, 0.8f, 0.24f, zeroEmissive, 0f, isShadow)
                 }
-                if (e.type == EnemyType.MECHA_KNIGHT) {
+                if (enemyType == EnemyType.MECHA_KNIGHT) {
                     drawPart(shader, wingMesh, 0f, 1.18f, -0.34f, 0.95f, 1.1f, 0.8f, 10f, 90f, 0f,
                         accent, 0.5f, 0.2f, accent, 0.8f, isShadow)
                 }
@@ -258,10 +294,42 @@ class BossAndEnemyRenderer(
         }
     }
 
+    private val codexBossDummy = BossEntity()
+
+    fun drawBossAtOrigin(
+        type: BossType,
+        animTime: Float,
+        actionTimer: Float,
+        shader: ShaderProgram,
+        isShadow: Boolean
+    ) {
+        codexBossDummy.active = true
+        codexBossDummy.type = type
+        codexBossDummy.animTime = animTime
+        codexBossDummy.armorStage = 0
+        codexBossDummy.weakPointExposed = true
+        codexBossDummy.hitFlash = 0f
+        codexBossDummy.attackKind = if (actionTimer > 0f) {
+            if (type == BossType.DIVINE_GODDESS) BossAttackKind.GODDESS_WINGS_EXPLOSION else BossAttackKind.MECHA_SHOULDER_CANNON
+        } else BossAttackKind.NONE
+        codexBossDummy.attackTimer = actionTimer
+        codexBossDummy.shockwaveRadius = if (actionTimer > 0f) (1.6f - actionTimer) * 3.5f else 0f
+
+        Matrix.setIdentityM(mRoot, 0)
+        // Scale down towering bosses uniformly so they fit majestically on the Codex dais!
+        val codexScale = if (type == BossType.DIVINE_GODDESS || type == BossType.TITAN_MECHA) 0.42f else 0.52f
+        Matrix.scaleM(mRoot, 0, codexScale, codexScale, codexScale)
+        drawBossInternal(codexBossDummy, shader, isShadow)
+    }
+
     fun drawBoss(boss: BossEntity, spline: TrackSpline, shader: ShaderProgram, isShadow: Boolean) {
         if (!boss.active) return
         spline.buildFrameMatrix(mRoot, boss.z, boss.x, boss.y, 1)
         Matrix.rotateM(mRoot, 0, 180f, 0f, 1f, 0f)
+        drawBossInternal(boss, shader, isShadow)
+    }
+
+    private fun drawBossInternal(boss: BossEntity, shader: ShaderProgram, isShadow: Boolean) {
         val t = boss.animTime
         val primary = if (boss.hitFlash > 0.1f) floatArrayOf(1f, 0.92f, 0.86f) else boss.type.primaryColor
         val glow = boss.type.glowColor

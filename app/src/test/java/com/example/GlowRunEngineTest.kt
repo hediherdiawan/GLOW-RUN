@@ -11,9 +11,11 @@ import com.example.game.model.AiSettings
 import com.example.game.model.AiState
 import com.example.game.model.BossAttackKind
 import com.example.game.model.BossType
+import com.example.game.model.CodexCategory
 import com.example.game.model.EnemyTier
 import com.example.game.model.EnemyType
 import com.example.game.model.ItemType
+import com.example.game.model.PetId
 import com.example.game.model.TimeOfDay
 import com.example.game.model.WeaponType
 import com.example.game.model.WorldId
@@ -311,5 +313,49 @@ class GlowRunEngineTest {
         }
         assertTrue(world.playerZ > 30f)
         assertTrue(world.score > 0L)
+    }
+
+    @Test
+    fun `hoverbike boosts speed while preserving shooting muzzle flash glow`() {
+        val world = GameWorld()
+        world.startRun(
+            PlayerProgress(selectedPet = PetId.SOLAR_DRAGON),
+            TimeOfDay.NIGHT,
+            AiSettings()
+        )
+        world.step(0.016f)
+        val baseSpeed = world.forwardSpeed
+
+        world.hoverbikeTimer = 8.0f
+        world.setFiring(true, fromManual = true)
+        world.step(0.016f)
+
+        assertTrue(world.forwardSpeed > baseSpeed * 1.25f)
+        assertTrue(world.muzzleFlashTimer > 0f)
+        assertTrue(world.projectiles.any { it.active && it.fromPlayer })
+        val snap = world.snapshot(60)
+        assertTrue(snap.hoverbikeTime > 7.5f)
+        assertEquals(PetId.SOLAR_DRAGON.displayName, snap.petName)
+        assertTrue(snap.petShieldReady)
+    }
+
+    @Test
+    fun `3d codex inspection orbits zooms and triggers glowing preview`() {
+        val world = GameWorld()
+        world.startCodexPreview(PlayerProgress(selectedPet = PetId.MECHA_POD), TimeOfDay.NOON)
+        assertTrue(world.isCodexPreview)
+        val startYaw = world.codexYaw
+        val startZoom = world.codexZoom
+
+        world.codexCategory = CodexCategory.BOSSES
+        world.codexBoss = BossType.TITAN_MECHA
+        world.rotateCodex(0.75f, 0.15f)
+        world.zoomCodex(1.25f)
+        world.triggerCodexAction()
+
+        assertEquals(startYaw + 0.75f, world.codexYaw, 0.001f)
+        assertTrue(world.codexZoom > startZoom)
+        assertTrue(world.codexActionTimer > 1.0f)
+        assertTrue(world.muzzleFlashTimer > 0f)
     }
 }

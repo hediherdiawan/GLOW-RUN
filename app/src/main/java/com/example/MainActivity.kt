@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.game.input.RunnerInputMapper
 import com.example.game.input.ScreenHorizontalDirection
 import com.example.ui.AppScreen
+import com.example.ui.CodexScreen
 import com.example.ui.GameHudOverlay
 import com.example.ui.GameSurfaceView
 import com.example.ui.GarageScreen
@@ -46,6 +47,7 @@ class MainActivity : ComponentActivity() {
                 val isPaused by viewModel.isPaused.collectAsStateWithLifecycle()
                 val logoTaps by viewModel.logoTapCount.collectAsStateWithLifecycle()
                 val secretPanel by viewModel.secretPanelVisible.collectAsStateWithLifecycle()
+                val codex by viewModel.codexState.collectAsStateWithLifecycle()
 
                 BackHandler(enabled = screen != AppScreen.HUB) {
                     if (screen == AppScreen.PLAYING) {
@@ -72,6 +74,7 @@ class MainActivity : ComponentActivity() {
                             onPlay = { viewModel.launchRun() },
                             onOpenGarage = { viewModel.navigate(AppScreen.GARAGE) },
                             onOpenWorlds = { viewModel.navigate(AppScreen.WORLDS_MODES) },
+                            onOpenCodex = { viewModel.navigate(AppScreen.CODEX) },
                             onOpenRewards = { viewModel.navigate(AppScreen.REWARDS) },
                             onOpenSettings = { viewModel.navigate(AppScreen.SETTINGS) }
                         )
@@ -108,6 +111,7 @@ class MainActivity : ComponentActivity() {
                             onSelectAura = { viewModel.selectAura(it) },
                             onSelectWeapon = { viewModel.selectWeapon(it) },
                             onUpgradeWeapon = { viewModel.upgradeWeapon(it) },
+                            onSelectOrUnlockPet = { viewModel.selectOrUnlockPet(it) },
                             onUpgradeStat = { viewModel.upgradeStat(it) },
                             onBack = { viewModel.navigate(AppScreen.HUB) }
                         )
@@ -117,6 +121,19 @@ class MainActivity : ComponentActivity() {
                             onSelectWorld = { viewModel.selectWorld(it) },
                             onSelectMode = { viewModel.selectMode(it) },
                             onSelectTime = { viewModel.updateTimeOfDay(it) },
+                            onBack = { viewModel.navigate(AppScreen.HUB) }
+                        )
+                        AppScreen.CODEX -> CodexScreen(
+                            codex = codex,
+                            progress = progress,
+                            onSelectCategory = { viewModel.selectCodexCategory(it) },
+                            onSelectHero = { viewModel.selectCodexHero(it) },
+                            onSelectPet = { viewModel.selectCodexPet(it) },
+                            onSelectHoverbike = { viewModel.selectCodexHoverbike() },
+                            onSelectEnemy = { viewModel.selectCodexEnemy(it) },
+                            onSelectBoss = { viewModel.selectCodexBoss(it) },
+                            onTriggerAction = { viewModel.triggerCodexAction() },
+                            onZoom = { viewModel.zoomCodex(it) },
                             onBack = { viewModel.navigate(AppScreen.HUB) }
                         )
                         AppScreen.REWARDS -> RewardsScreen(

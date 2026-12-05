@@ -15,6 +15,8 @@ data class PlayerSaveEntity(
     val selectedCostume: String = "CLASSIC",
     val selectedBackpack: String = "AERO_PACK",
     val selectedAura: String = "CYAN_PULSE",
+    val selectedPet: String = "CYBER_OWL",
+    val unlockedPetsCsv: String = "CYBER_OWL",
     val selectedWeapon: String = "PLASMA_BLASTER",
     val selectedWorld: String = "NEON_CYBER_CITY",
     val selectedMode: String = "ENDLESS_RUN",
@@ -26,6 +28,8 @@ data class PlayerSaveEntity(
     val bestDistance: Int = 0,
     val totalBossesDefeated: Int = 0,
     val totalEnemiesDefeated: Int = 0,
+    val enemyDefeatCountsCsv: String = "",
+    val bossDefeatCountsCsv: String = "",
     val unlockedAchievementsCsv: String = "",
     val dailyStreak: Int = 0,
     val lastDailyClaimEpochDay: Long = 0L
