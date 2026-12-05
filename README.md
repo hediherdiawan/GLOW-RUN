@@ -72,7 +72,7 @@ On Windows PowerShell:
 ```powershell
 git clone https://github.com/hediherdiawan/GLOW-RUN.git
 cd GLOW-RUN
-.\gradlew.bat assembleDebug
+.\\gradlew.bat assembleDebug
 ```
 
 The debug APK is normally generated at:
@@ -99,6 +99,11 @@ The following items are planned for future iterations and should not be consider
 
 GLOW RUN is actively evolving. Please check the current source, issues, and Actions runs before relying on a feature or build. Keep changes isolated in feature branches, preserve the Build #10 baseline, and verify Android compilation and gameplay behavior before merging.
 
+Contributions, bug reports, and improvement ideas are welcome. Please open an issue or pull request with a clear description of the proposed change and the devices or build configurations tested.
+
 ## License
 
-No license has been specified in this repository yet. Until a license is added, public visibility does not grant permission to reuse, redistribute, or modify the source code or assets.
+The original source code and original project materials in this repository that are owned by, or are authorized for licensing by, the copyright holder are released under the **MIT License**. See the [LICENSE](LICENSE) file.
+
+The MIT License does **not** relicense third-party components or materials. Bundled fonts, external libraries, and any third-party models, images, audio, or other assets remain subject to their respective owners' licenses and terms. Check the applicable terms before reusing those materials. No trademark rights are granted to use the GLOW RUN name, logo, or other branding.
+
