@@ -20,7 +20,7 @@ private data class GlbPbrMaterial(
     val emissive: FloatArray = floatArrayOf(0f, 0f, 0f)
 )
 
-private data class GlbPrimitive(
+internal data class GlbPrimitive(
     val mesh: Mesh,
     val material: GlbPbrMaterial
 )
