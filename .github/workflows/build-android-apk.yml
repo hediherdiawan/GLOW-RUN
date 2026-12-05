@@ -5,6 +5,9 @@ on:
     branches:
       - main
       - feature/visual-input-glb
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
