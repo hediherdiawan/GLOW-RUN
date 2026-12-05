@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">Glow Run</string>
+    <string name="game_subtitle">INFINITE ADVENTURE</string>
+    <string name="ai_pilot_active">AI PILOT ACTIVE</string>
+    <string name="manual_override">MANUAL OVERRIDE</string>
+    <string name="secret_ai_title">AI AUTOPILOT</string>
+    <string name="action_play">LAUNCH RUN</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">RESUME</string>
+    <string name="action_restart">RESTART</string>
+    <string name="action_quit">MAIN HUB</string>
+    <string name="action_dash">DASH</string>
+    <string name="action_fire">FIRE</string>
+    <string name="action_skill">SKILL</string>
+    <string name="action_weapon">WEAPON</string>
+</resources>
