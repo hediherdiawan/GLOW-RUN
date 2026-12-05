@@ -1,5 +1,6 @@
 package com.example.engine
 
+import android.content.Context
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -15,6 +16,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 class GlowRunRenderer(
+    private val appContext: Context,
     private val gameWorld: GameWorld,
     private val onFpsAndSnapshot: (Int) -> Unit
 ) : GLSurfaceView.Renderer {
@@ -141,6 +143,8 @@ class GlowRunRenderer(
         setupParticleVao()
 
         charRenderer = CharacterMeshRenderer(boxMesh, sphereMesh, cylinderMesh, coneMesh, torusMesh)
+        val pipGlb = GlbAssetLoader.loadCompressedBase64Asset(appContext, "models/pip.glb.gz.b64")
+        charRenderer.setPipGlbModel(pipGlb)
         lastFrameNs = System.nanoTime()
     }
 
