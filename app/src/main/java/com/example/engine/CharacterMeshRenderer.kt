@@ -89,68 +89,95 @@ class CharacterMeshRenderer(
 
         val usePipGlb = char == CharacterId.PIP && pipGlbModel != null
         if (usePipGlb) {
-            // Keep the GLB body/head on the same root transform and apply the running bob.
+            // The GLB supplies the body, head and outer ears. Keep face details
+            // as small articulated PBR parts so expressions remain crisp.
             System.arraycopy(mRoot, 0, mGlbRoot, 0, 16)
             Matrix.translateM(mGlbRoot, 0, 0f, bob, 0f)
             pipGlbModel?.draw(shader, mGlbRoot, isShadowPass)
-        } else {
-            // Torso
-            drawPart(shader, sphereMesh, 0f, 0.78f + bob, 0f, 0.64f, 0.72f, 0.54f, 8f, 0f, 0f,
-                pColor, if (char == CharacterId.BOLT) 0.75f else 0.12f, 0.45f, eyeColor, 0.06f, isShadowPass)
-            // Belly patch
+
+            val headY = 1.34f + bob
             drawPart(shader, sphereMesh, 0f, 0.76f + bob, 0.16f, 0.44f, 0.50f, 0.34f, 8f, 0f, 0f,
                 sColor, 0.08f, 0.55f, sColor, 0f, isShadowPass)
-
-            // Head (large cute stylized proportion!)
-            val headY = 1.34f + bob
-            val headPitch = if (anim == PlayerAnimState.HIT) -20f else 0f
-            drawPart(shader, sphereMesh, 0f, headY, 0.04f, 0.68f, 0.62f, 0.64f, headPitch, world.aimYaw * 25f, 0f,
-                pColor, if (char == CharacterId.BOLT) 0.7f else 0.1f, 0.42f, eyeColor, 0.04f, isShadowPass)
-
-            // Cheek tufts / Snout
             drawPart(shader, sphereMesh, 0f, headY - 0.08f, 0.30f, 0.32f, 0.22f, 0.26f, 0f, 0f, 0f,
                 sColor, 0.05f, 0.55f, sColor, 0f, isShadowPass)
             drawPart(shader, sphereMesh, 0f, headY - 0.02f, 0.42f, 0.10f, 0.08f, 0.08f, 0f, 0f, 0f,
                 floatArrayOf(0.08f, 0.08f, 0.12f), 0.2f, 0.2f, eyeColor, 0f, isShadowPass)
 
-            // Expressive Big Glowing Eyes + Specular Highlights
             for (side in floatArrayOf(-1f, 1f)) {
-                drawPart(shader, sphereMesh, side * 0.14f, headY + 0.04f, 0.29f, 0.14f, 0.17f, 0.10f, 0f, 0f, 0f,
-                    floatArrayOf(0.04f, 0.06f, 0.12f), 0.3f, 0.08f, eyeColor, 1.6f, isShadowPass)
-                drawPart(shader, sphereMesh, side * 0.16f, headY + 0.08f, 0.33f, 0.05f, 0.05f, 0.04f, 0f, 0f, 0f,
-                    floatArrayOf(1f, 1f, 1f), 0f, 0.05f, floatArrayOf(1f, 1f, 1f), 2.5f, isShadowPass)
+                // Dark eye mask, glossy eye, pupil and catchlight.
+                drawPart(shader, sphereMesh, side * 0.255f, headY + 0.09f, 0.535f, 0.17f, 0.20f, 0.085f, 0f, 0f, 0f,
+                    floatArrayOf(0.075f, 0.035f, 0.025f), 0.05f, 0.42f, eyeColor, 0.08f, isShadowPass)
+                drawPart(shader, sphereMesh, side * 0.255f, headY + 0.06f, 0.605f, 0.105f, 0.125f, 0.055f, 0f, 0f, 0f,
+                    floatArrayOf(1f, 0.94f, 0.82f), 0f, 0.18f, eyeColor, 0.12f, isShadowPass)
+                drawPart(shader, sphereMesh, side * 0.235f, headY + 0.055f, 0.652f, 0.05f, 0.073f, 0.03f, 0f, 0f, 0f,
+                    floatArrayOf(0.035f, 0.045f, 0.075f), 0.12f, 0.12f, eyeColor, 0.08f, isShadowPass)
+                drawPart(shader, sphereMesh, side * 0.218f, headY + 0.095f, 0.676f, 0.022f, 0.029f, 0.014f, 0f, 0f, 0f,
+                    floatArrayOf(1f, 1f, 1f), 0f, 0.05f, floatArrayOf(1f, 1f, 1f), 1.1f, isShadowPass)
+                // Inner ear detail on top of the GLB outer ear.
+                drawPart(shader, sphereMesh, side * 0.40f, headY + 0.45f, 0.17f, 0.11f, 0.22f, 0.055f, 0f, 0f, 0f,
+                    sColor, 0.02f, 0.65f, eyeColor, 0.08f, isShadowPass)
             }
+            // Small cyan neck ring keeps the signature Glow Run accent.
+            drawPart(shader, torusMesh, 0f, 1.04f + bob, 0.03f, 0.36f, 0.36f, 0.36f, 0f, t * 28f, 0f,
+                floatArrayOf(0.015f, 0.48f, 0.62f), 0.48f, 0.28f, floatArrayOf(0.015f, 0.48f, 0.62f), 0.42f, isShadowPass)
+        } else {
+                // Torso
+                drawPart(shader, sphereMesh, 0f, 0.78f + bob, 0f, 0.64f, 0.72f, 0.54f, 8f, 0f, 0f,
+                    pColor, if (char == CharacterId.BOLT) 0.75f else 0.12f, 0.45f, eyeColor, 0.06f, isShadowPass)
+                // Belly patch
+                drawPart(shader, sphereMesh, 0f, 0.76f + bob, 0.16f, 0.44f, 0.50f, 0.34f, 8f, 0f, 0f,
+                    sColor, 0.08f, 0.55f, sColor, 0f, isShadowPass)
 
-            // Character-specific Ears / Horns / Antennae
-            val earWiggle = sin(t * 7f) * 6f
-            when (char) {
-                CharacterId.LUNA -> {
-                    for (side in floatArrayOf(-1f, 1f)) {
-                        drawPart(shader, cylinderMesh, side * 0.17f, headY + 0.46f, -0.02f, 0.13f, 0.56f, 0.11f,
-                            -15f + earWiggle, 0f, side * -10f, pColor, 0.1f, 0.4f, eyeColor, 0.2f, isShadowPass)
+                // Head (large cute stylized proportion!)
+                val headY = 1.34f + bob
+                val headPitch = if (anim == PlayerAnimState.HIT) -20f else 0f
+                drawPart(shader, sphereMesh, 0f, headY, 0.04f, 0.68f, 0.62f, 0.64f, headPitch, world.aimYaw * 25f, 0f,
+                    pColor, if (char == CharacterId.BOLT) 0.7f else 0.1f, 0.42f, eyeColor, 0.04f, isShadowPass)
+
+                // Cheek tufts / Snout
+                drawPart(shader, sphereMesh, 0f, headY - 0.08f, 0.30f, 0.32f, 0.22f, 0.26f, 0f, 0f, 0f,
+                    sColor, 0.05f, 0.55f, sColor, 0f, isShadowPass)
+                drawPart(shader, sphereMesh, 0f, headY - 0.02f, 0.42f, 0.10f, 0.08f, 0.08f, 0f, 0f, 0f,
+                    floatArrayOf(0.08f, 0.08f, 0.12f), 0.2f, 0.2f, eyeColor, 0f, isShadowPass)
+
+                // Expressive Big Glowing Eyes + Specular Highlights
+                for (side in floatArrayOf(-1f, 1f)) {
+                    drawPart(shader, sphereMesh, side * 0.14f, headY + 0.04f, 0.29f, 0.14f, 0.17f, 0.10f, 0f, 0f, 0f,
+                        floatArrayOf(0.04f, 0.06f, 0.12f), 0.3f, 0.08f, eyeColor, 1.6f, isShadowPass)
+                    drawPart(shader, sphereMesh, side * 0.16f, headY + 0.08f, 0.33f, 0.05f, 0.05f, 0.04f, 0f, 0f, 0f,
+                        floatArrayOf(1f, 1f, 1f), 0f, 0.05f, floatArrayOf(1f, 1f, 1f), 2.5f, isShadowPass)
+                }
+
+                // Character-specific Ears / Horns / Antennae
+                val earWiggle = sin(t * 7f) * 6f
+                when (char) {
+                    CharacterId.LUNA -> {
+                        for (side in floatArrayOf(-1f, 1f)) {
+                            drawPart(shader, cylinderMesh, side * 0.17f, headY + 0.46f, -0.02f, 0.13f, 0.56f, 0.11f,
+                                -15f + earWiggle, 0f, side * -10f, pColor, 0.1f, 0.4f, eyeColor, 0.2f, isShadowPass)
+                        }
+                    }
+                    CharacterId.BOLT -> {
+                        drawPart(shader, cylinderMesh, 0f, headY + 0.42f, 0f, 0.05f, 0.32f, 0.05f, 0f, 0f, 0f,
+                            sColor, 0.8f, 0.2f, eyeColor, 0.3f, isShadowPass)
+                        drawPart(shader, sphereMesh, 0f, headY + 0.60f, 0f, 0.12f, 0.12f, 0.12f, 0f, 0f, 0f,
+                            eyeColor, 0.2f, 0.1f, eyeColor, 2.4f, isShadowPass)
+                    }
+                    CharacterId.NOVA -> {
+                        drawPart(shader, torusMesh, 0f, headY + 0.44f, 0f, 0.45f, 0.45f, 0.45f, 0f, t * 80f, 0f,
+                            eyeColor, 0.5f, 0.1f, eyeColor, 2.0f, isShadowPass)
+                    }
+                    else -> {
+                        // Articulated pointed/round ears (PIP, SHADOW, KIKO, REX, MOCHI)
+                        val earHeight = if (char == CharacterId.KIKO || char == CharacterId.MOCHI) 0.22f else 0.34f
+                        for (side in floatArrayOf(-1f, 1f)) {
+                            drawPart(shader, coneMesh, side * 0.22f, headY + 0.32f, 0f, 0.20f, earHeight, 0.16f,
+                                0f, 0f, side * (-22f + earWiggle), pColor, 0.1f, 0.45f, eyeColor, 0.15f, isShadowPass)
+                            drawPart(shader, coneMesh, side * 0.22f, headY + 0.31f, 0.05f, 0.11f, earHeight * 0.65f, 0.08f,
+                                0f, 0f, side * (-22f + earWiggle), sColor, 0.05f, 0.5f, eyeColor, 0.35f, isShadowPass)
+                        }
                     }
                 }
-                CharacterId.BOLT -> {
-                    drawPart(shader, cylinderMesh, 0f, headY + 0.42f, 0f, 0.05f, 0.32f, 0.05f, 0f, 0f, 0f,
-                        sColor, 0.8f, 0.2f, eyeColor, 0.3f, isShadowPass)
-                    drawPart(shader, sphereMesh, 0f, headY + 0.60f, 0f, 0.12f, 0.12f, 0.12f, 0f, 0f, 0f,
-                        eyeColor, 0.2f, 0.1f, eyeColor, 2.4f, isShadowPass)
-                }
-                CharacterId.NOVA -> {
-                    drawPart(shader, torusMesh, 0f, headY + 0.44f, 0f, 0.45f, 0.45f, 0.45f, 0f, t * 80f, 0f,
-                        eyeColor, 0.5f, 0.1f, eyeColor, 2.0f, isShadowPass)
-                }
-                else -> {
-                    // Articulated pointed/round ears (PIP, SHADOW, KIKO, REX, MOCHI)
-                    val earHeight = if (char == CharacterId.KIKO || char == CharacterId.MOCHI) 0.22f else 0.34f
-                    for (side in floatArrayOf(-1f, 1f)) {
-                        drawPart(shader, coneMesh, side * 0.22f, headY + 0.32f, 0f, 0.20f, earHeight, 0.16f,
-                            0f, 0f, side * (-22f + earWiggle), pColor, 0.1f, 0.45f, eyeColor, 0.15f, isShadowPass)
-                        drawPart(shader, coneMesh, side * 0.22f, headY + 0.31f, 0.05f, 0.11f, earHeight * 0.65f, 0.08f,
-                            0f, 0f, side * (-22f + earWiggle), sColor, 0.05f, 0.5f, eyeColor, 0.35f, isShadowPass)
-                    }
-                }
-            }
         }
 
         // Dynamic Multi-Segment Bushy Tail (PIP / REX / SHADOW / etc.)
